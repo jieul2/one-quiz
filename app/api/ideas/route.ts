@@ -6,6 +6,7 @@ import Idea, { IHistoryChange } from "@/models/Idea";
 import Notification from "@/models/Notification";
 import { withAudit } from "@/lib/withAudit";
 import { getCollabAccess, getUserCollabGroups } from "@/lib/collaborationServer";
+import { emitNotificationChange } from "@/lib/notificationEmitter";
 
 interface DocShape {
   id?: string;
@@ -598,6 +599,7 @@ async function handlePatch(req: Request) {
         actionStatus: "none",
         isRead: false,
       });
+      emitNotificationChange(normalizedTarget, "backlog_shared");
     }
   } else if (action === "removeEmail") {
     updated = await Idea.findByIdAndUpdate(

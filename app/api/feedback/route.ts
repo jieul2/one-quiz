@@ -5,6 +5,7 @@ import dbConnect from "@/lib/mongodb";
 import Feedback from "@/models/Feedback";
 import Report from "@/models/Report";
 import { sendFeedbackNotificationEmail } from "@/lib/email";
+import { emitAdminFeedbackChange } from "@/lib/notificationEmitter";
 
 // 1. 피드백 등록 (모든 사용자/게스트 가능)
 export async function POST(req: Request) {
@@ -41,6 +42,8 @@ export async function POST(req: Request) {
       userName: name,
       rating: newFeedback.rating,
     }).catch((err) => console.error("Email send error:", err));
+
+    emitAdminFeedbackChange("feedback_created");
 
     return NextResponse.json({ success: true, feedback: newFeedback }, { status: 201 });
   } catch (error) {
@@ -259,7 +262,26 @@ export async function PUT(req: Request) {
       await Report.findByIdAndUpdate(updated.reportId, { status: reportStatus });
     }
 
-    return NextResponse.json({ success: true, feedback: updated });
+    // 최신 관리자 카운트를 함께 반환하여 UI 배지/보관함 카운트를 100% 동기화
+    const [pendingCount, inProgressCount, resolvedCount, allCount] = await Promise.all([
+      Feedback.countDocuments({ status: "pending" }),
+      Feedback.countDocuments({ status: "in_progress" }),
+      Feedback.countDocuments({ status: { $in: ["resolved", "dismissed"] } }),
+      Feedback.countDocuments({}),
+    ]);
+
+    emitAdminFeedbackChange("feedback_updated");
+
+    return NextResponse.json({
+      success: true,
+      feedback: updated,
+      activeCount: pendingCount + inProgressCount,
+      completedCount: resolvedCount,
+      allCount,
+      pendingCount,
+      inProgressCount,
+      resolvedCount,
+    });
   } catch (error) {
     console.error("PUT /api/feedback error:", error);
     return NextResponse.json({ error: "피드백 업데이트 중 오류가 발생했습니다." }, { status: 500 });

@@ -12,6 +12,7 @@ import {
   type CollabRole,
 } from "@/lib/collaborationTypes";
 import { resolveResourceOwner } from "@/lib/collaborationServer";
+import { emitNotificationChange } from "@/lib/notificationEmitter";
 
 const VALID_MODULES: CollabModuleType[] = [
   "canvas",
@@ -282,6 +283,8 @@ export async function POST(req: Request) {
       isRead: false,
     });
 
+    emitNotificationChange(receiverEmail, "collab_invite");
+
     return NextResponse.json(
       {
         success: true,
@@ -450,6 +453,9 @@ export async function PATCH(req: Request) {
           isRead: false,
         });
 
+        emitNotificationChange(userEmail, "collab_accepted");
+        emitNotificationChange(invite.senderEmail, "collab_accepted");
+
         return NextResponse.json({
           success: true,
           message: `[${invite.targetTitle}] 협업 그룹에 참여했습니다.`,
@@ -486,6 +492,9 @@ export async function PATCH(req: Request) {
         isRead: false,
       });
 
+      emitNotificationChange(userEmail, "collab_rejected");
+      emitNotificationChange(invite.senderEmail, "collab_rejected");
+
       return NextResponse.json({
         success: true,
         message: "협업 요청을 거절하고 요청자에게 알림을 보냈습니다.",
@@ -521,6 +530,8 @@ export async function PATCH(req: Request) {
         inviteId: String(invite._id),
         type: "collab_invite",
       });
+
+      emitNotificationChange(invite.receiverEmail, "collab_cancelled");
 
       return NextResponse.json({
         success: true,
@@ -577,6 +588,8 @@ export async function PATCH(req: Request) {
         isRead: false,
       });
 
+      emitNotificationChange(group.ownerEmail, "collab_left");
+
       return NextResponse.json({
         success: true,
         message: "협업 그룹에서 나갔습니다.",
@@ -629,6 +642,8 @@ export async function PATCH(req: Request) {
         isRead: false,
       });
 
+      emitNotificationChange(memberEmail, "collab_role_changed");
+
       return NextResponse.json({
         success: true,
         message: "멤버 권한이 변경되었습니다.",
@@ -660,6 +675,8 @@ export async function PATCH(req: Request) {
         actionStatus: "none",
         isRead: false,
       });
+
+      emitNotificationChange(memberEmail, "collab_removed");
 
       return NextResponse.json({
         success: true,

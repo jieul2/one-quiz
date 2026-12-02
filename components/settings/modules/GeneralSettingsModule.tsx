@@ -109,7 +109,11 @@ export function GeneralSettingsModule() {
       localStorage.setItem("onequiz_default_unsolved_only", String(val));
     }
     markSaved();
-    toast.success(val ? "기출문제 풀이 시 '안 푼 문제 우선'이 기본 적용됩니다." : "기본 '안 푼 문제 우선'이 해제되었습니다.");
+    toast.success(
+      val
+        ? "기출문제 풀이 시 '안 푼 문제만 보기'가 기본 적용됩니다."
+        : "기본 '안 푼 문제만 보기'가 해제되었습니다.",
+    );
   };
 
   const handleToggleDefaultSequential = (val: boolean) => {
@@ -281,12 +285,12 @@ export function GeneralSettingsModule() {
           </div>
         </div>
 
-        {/* 부가 기본 옵션 (안 푼 문제 우선, 번호순 순차 출제) */}
+        {/* 부가 기본 옵션 (안 푼 문제만 보기, 번호순 순차 출제) */}
         <div className="space-y-2 pt-2 border-t border-outline-variant">
           <div className="flex items-center justify-between py-1">
             <div>
-              <span className="ui-body font-medium text-on-surface">안 푼 문제 우선 출제</span>
-              <p className="ui-caption text-on-surface-variant">풀이 이력이 없거나 적은 문제를 우선적으로 선정합니다.</p>
+              <span className="ui-body font-medium text-on-surface">안 푼 문제만 보기</span>
+              <p className="ui-caption text-on-surface-variant">아직 한 번도 풀지 않은 문제만 필터링하여 출제합니다.</p>
             </div>
             <SwitchToggle
               checked={defaultUnsolvedOnly}

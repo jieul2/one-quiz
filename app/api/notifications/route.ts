@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import dbConnect from "@/lib/mongodb";
 import Notification from "@/models/Notification";
+import { emitNotificationChange } from "@/lib/notificationEmitter";
 
 /**
  * GET /api/notifications
@@ -85,6 +86,7 @@ export async function PATCH(req: Request) {
       );
     }
 
+    emitNotificationChange(userEmail, "read");
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error("PATCH /api/notifications error:", error);
@@ -129,6 +131,7 @@ export async function DELETE(req: Request) {
       });
     }
 
+    emitNotificationChange(userEmail, "delete");
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error("DELETE /api/notifications error:", error);

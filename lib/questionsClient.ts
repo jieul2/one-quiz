@@ -3,6 +3,13 @@ export interface HistoryAttempt {
   timestamp: string | Date;
 }
 
+export interface QuestionRevision {
+  summary: string;
+  reason: string;
+  updatedAt: string | Date;
+  updatedBy?: string;
+}
+
 export interface QuestionItem {
   _id: string;
   subject: string;
@@ -15,6 +22,8 @@ export interface QuestionItem {
   correctAnswer: string[] | string;
   explanation?: string;
   isActive?: boolean;
+  latestRevision?: QuestionRevision;
+  revisionHistory?: QuestionRevision[];
   history?: HistoryAttempt[];
   createdAt?: string | Date;
   updatedAt?: string | Date;

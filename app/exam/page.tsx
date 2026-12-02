@@ -30,21 +30,74 @@ import {
 import { toast } from "@/lib/toast";
 import { alertModal } from "@/lib/alert";
 import { AppShell } from "@/components/layout/AppShell";
+import { QuestionRevisionNoticeModal } from "@/components/exam/QuestionRevisionNoticeModal";
+
+const getSecureRandomInt = (maxExclusive: number): number => {
+  if (maxExclusive <= 1) return 0;
+  if (typeof window !== "undefined" && window.crypto?.getRandomValues) {
+    const limit = Math.floor(0x100000000 / maxExclusive) * maxExclusive;
+    const buf = new Uint32Array(1);
+    let rand = 0;
+    do {
+      window.crypto.getRandomValues(buf);
+      rand = buf[0];
+    } while (rand >= limit);
+    return rand % maxExclusive;
+  }
+  return Math.floor(Math.random() * maxExclusive);
+};
 
 const shuffleArray = <T,>(array: T[]): T[] => {
   const shuffled = [...array];
   for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = getSecureRandomInt(i + 1);
     [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
   }
   return shuffled;
+};
+
+interface ShuffledOptionItem {
+  text: string;
+  originalIndex: number;
+}
+
+/**
+ * 보기 선지가 원문 순서 그대로 남거나 직전 풀이와 동일한 순서로 반복되지 않도록 충분히 셔플
+ * - 4개 이상 선지에서는 최대 1개 위치만 기존 슬롯에 남도록(완전 동일/단순 2개 맞바꿈 배제) 보장하면서 슬롯 대칭성 유지
+ */
+const shuffleOptionsThoroughly = (
+  items: ShuffledOptionItem[],
+  lastOrderSignature?: string,
+): ShuffledOptionItem[] => {
+  if (items.length <= 1) return [...items];
+
+  let candidate = shuffleArray(items);
+  for (let attempt = 0; attempt < 16; attempt++) {
+    candidate = shuffleArray(items);
+    const signature = candidate.map((item) => item.originalIndex).join(",");
+    const fixedCount = candidate.filter((item, idx) => item.originalIndex === idx + 1).length;
+    const isIdentity = fixedCount === items.length;
+    const isWeakMix = items.length >= 4 && fixedCount >= items.length - 1;
+    const isRepeatedFromLast =
+      Boolean(lastOrderSignature) && items.length >= 3 && signature === lastOrderSignature;
+
+    if (!isIdentity && !isWeakMix && !isRepeatedFromLast) {
+      return candidate;
+    }
+  }
+
+  // 최후 수단: 원문과 동일한 순서라면 1칸 회전
+  if (candidate.every((item, idx) => item.originalIndex === idx + 1)) {
+    return [...candidate.slice(1), candidate[0]];
+  }
+  return candidate;
 };
 
 function ExamContent() {
   const searchParams = useSearchParams();
   const paramSubject = searchParams.get("subject") || "All";
   const paramExamType = searchParams.get("examType") || "All";
-  const { data: session } = useSession();
+  const { data: session, status: sessionStatus } = useSession();
 
   const [rawQuestions, setRawQuestions] = useState<QuestionType[]>([]);
   const [displayQuestions, setDisplayQuestions] = useState<QuestionType[]>([]);
@@ -82,6 +135,9 @@ function ExamContent() {
   const [isSidePanelOpen, setIsSidePanelOpen] = useState(true);
   // 화면이 줄어들었을 때(xl 미만) 문제번호 바로가기 팝업/바텀시트 상태
   const [isQuickNavModalOpen, setIsQuickNavModalOpen] = useState(false);
+  // 최근 수정된 문항 1회성 안내 모달 상태
+  const [revisionNoticeQuestions, setRevisionNoticeQuestions] = useState<QuestionType[]>([]);
+  const [isRevisionNoticeOpen, setIsRevisionNoticeOpen] = useState(false);
   const { theme } = useTheme();
   const mounted = useMounted();
   const mainScrollRef = useRef<HTMLDivElement>(null);
@@ -149,27 +205,69 @@ function ExamContent() {
         filtered = filtered.filter((q) => examTypes.includes(q.examType));
       }
 
-      // 안 푼 문제 우선
+      // 안 푼 문제만 보기 (풀이 이력이 전혀 없는 문항만 필터링)
       if (unsolvedOnly) {
         filtered = filtered.filter((q) => !q.history || q.history.length === 0);
       }
 
-      // 순서 정렬
+      // 순서 정렬 및 세션 중복 방지 문제 뽑기
       if (sequential) {
         filtered.sort((a, b) => (a.questionNumber || 0) - (b.questionNumber || 0));
+        if (countMode !== "all") {
+          const limit = parseInt(countMode, 10);
+          filtered = filtered.slice(0, limit);
+        }
+      } else if (countMode !== "all") {
+        const limit = parseInt(countMode, 10);
+        const recentStorageKey = `onequiz_exam_recent_${encodeURIComponent(paramSubject)}_${encodeURIComponent(paramExamType)}`;
+        let recentIds: string[] = [];
+        try {
+          const rawRecent = sessionStorage.getItem(recentStorageKey);
+          const parsedRecent = rawRecent ? JSON.parse(rawRecent) : [];
+          if (Array.isArray(parsedRecent)) recentIds = parsedRecent;
+        } catch {
+          recentIds = [];
+        }
+
+        const recentSet = new Set(recentIds);
+        const freshPool = shuffleArray(filtered.filter((q) => !recentSet.has(q._id)));
+        const seenPool = shuffleArray(filtered.filter((q) => recentSet.has(q._id)));
+
+        const picked = [...freshPool, ...seenPool].slice(0, limit);
+        const pickedIds = picked.map((q) => q._id);
+
+        try {
+          // 아직 안 뽑힌 문항 풀을 소진했으면 새 사이클로 회전, 아니면 누적
+          const nextRecent =
+            freshPool.length <= limit
+              ? pickedIds
+              : Array.from(new Set([...recentIds, ...pickedIds]));
+          sessionStorage.setItem(recentStorageKey, JSON.stringify(nextRecent));
+        } catch {
+          // ignore sessionStorage error
+        }
+
+        filtered = picked;
       } else {
         filtered = shuffleArray(filtered);
       }
 
-      // 개수 제한
-      if (countMode !== "all") {
-        const limit = parseInt(countMode, 10);
-        filtered = filtered.slice(0, limit);
-      }
-
       setDisplayQuestions(filtered);
 
-      // 보기 무작위 셔플 생성
+      // 보기 무작위 셔플 생성 (직전 보기 순서 기억 및 완전 셔플 보장)
+      const optOrdersKey = "onequiz_exam_opt_orders";
+      let savedOptOrders: Record<string, string> = {};
+      try {
+        const rawOrders = sessionStorage.getItem(optOrdersKey);
+        const parsedOrders = rawOrders ? JSON.parse(rawOrders) : {};
+        if (parsedOrders && typeof parsedOrders === "object") {
+          savedOptOrders = parsedOrders;
+        }
+      } catch {
+        savedOptOrders = {};
+      }
+      const nextOptOrders: Record<string, string> = { ...savedOptOrders };
+
       const newShuffleMap: Record<
         string,
         {
@@ -185,7 +283,13 @@ function ExamContent() {
             originalIndex: idx + 1,
           }));
 
-          const shuffled = sequential ? [...originalWithIndex] : shuffleArray(originalWithIndex);
+          const shuffled = sequential
+            ? [...originalWithIndex]
+            : shuffleOptionsThoroughly(originalWithIndex, savedOptOrders[q._id]);
+
+          if (!sequential) {
+            nextOptOrders[q._id] = shuffled.map((item) => item.originalIndex).join(",");
+          }
 
           const newOptions = shuffled.map((item) => item.text);
 
@@ -208,6 +312,14 @@ function ExamContent() {
           };
         }
       });
+
+      if (!sequential) {
+        try {
+          sessionStorage.setItem(optOrdersKey, JSON.stringify(nextOptOrders));
+        } catch {
+          // ignore
+        }
+      }
 
       setShuffledOptionsMap(newShuffleMap);
       setUserAnswers({});
@@ -239,6 +351,65 @@ function ExamContent() {
       ignore = true;
     };
   }, [filterAndSelectQuestions, appliedCountMode, appliedUnsolved, appliedSequential, userEmail]);
+
+  // 1-2. 출제 문항 중 미확인 수정 내역이 있는 문항 1회성 안내 감지
+  const getRevisionStorageKey = useCallback(
+    () => `onequiz_seen_question_revisions_${userEmail || "guest"}`,
+    [userEmail],
+  );
+
+  useEffect(() => {
+    if (sessionStatus === "loading" || displayQuestions.length === 0 || isRevisionNoticeOpen) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        const rawSeen = localStorage.getItem(getRevisionStorageKey());
+        const parsedSeen = rawSeen ? JSON.parse(rawSeen) : [];
+        const seenSet = new Set<string>(Array.isArray(parsedSeen) ? parsedSeen : []);
+
+        const unseenRevised = displayQuestions.filter((q) => {
+          if (!q.latestRevision) return false;
+          const hasText = Boolean(
+            q.latestRevision.summary?.trim() || q.latestRevision.reason?.trim(),
+          );
+          if (!hasText || !q.latestRevision.updatedAt) return false;
+          const fp = `${q._id}::${new Date(q.latestRevision.updatedAt).toISOString()}`;
+          return !seenSet.has(fp);
+        });
+
+        if (unseenRevised.length > 0) {
+          setRevisionNoticeQuestions(unseenRevised);
+          setIsRevisionNoticeOpen(true);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }, 0);
+
+    return () => clearTimeout(timer);
+  }, [displayQuestions, sessionStatus, getRevisionStorageKey, isRevisionNoticeOpen]);
+
+  const handleConfirmRevisionNotice = () => {
+    try {
+      const storageKey = getRevisionStorageKey();
+      const rawSeen = localStorage.getItem(storageKey);
+      const parsedSeen = rawSeen ? JSON.parse(rawSeen) : [];
+      const seenSet = new Set<string>(Array.isArray(parsedSeen) ? parsedSeen : []);
+
+      revisionNoticeQuestions.forEach((q) => {
+        if (q.latestRevision?.updatedAt) {
+          seenSet.add(`${q._id}::${new Date(q.latestRevision.updatedAt).toISOString()}`);
+        }
+      });
+
+      localStorage.setItem(storageKey, JSON.stringify(Array.from(seenSet)));
+    } catch {
+      // ignore
+    }
+    setIsRevisionNoticeOpen(false);
+    setRevisionNoticeQuestions([]);
+  };
 
   const handleApplyNewSet = () => {
     setAppliedCountMode(pendingCountMode);
@@ -293,10 +464,16 @@ function ExamContent() {
     setResults((prev) => ({ ...prev, [qId]: isCorrect }));
     setShowExplanation((prev) => ({ ...prev, [qId]: true }));
 
-    // 캐시 및 DB 업데이트 (유저별 독립 이력)
+    // 캐시, 현재 화면 상태 및 DB 업데이트 (유저별 독립 이력 즉시 반영)
     const newAttempt = { isCorrect, timestamp: new Date().toISOString() };
     const updatedHistory = [...(question.history || []), newAttempt];
     updateCachedQuestionHistory(qId, updatedHistory);
+    setRawQuestions((prev) =>
+      prev.map((qItem) => (qItem._id === qId ? { ...qItem, history: updatedHistory } : qItem)),
+    );
+    setDisplayQuestions((prev) =>
+      prev.map((qItem) => (qItem._id === qId ? { ...qItem, history: updatedHistory } : qItem)),
+    );
 
     try {
       const res = await fetch(`/api/questions/${qId}/history`, {
@@ -306,6 +483,21 @@ function ExamContent() {
       });
       if (res.status === 401) {
         toast.info("로그인하면 문제 풀이 기록과 정답률이 나만의 계정에 안전하게 저장됩니다.");
+      } else if (res.ok) {
+        const resData = await res.json();
+        if (Array.isArray(resData.history)) {
+          updateCachedQuestionHistory(qId, resData.history);
+          setRawQuestions((prev) =>
+            prev.map((qItem) =>
+              qItem._id === qId ? { ...qItem, history: resData.history } : qItem,
+            ),
+          );
+          setDisplayQuestions((prev) =>
+            prev.map((qItem) =>
+              qItem._id === qId ? { ...qItem, history: resData.history } : qItem,
+            ),
+          );
+        }
       }
     } catch (e) {
       console.error(e);
@@ -401,14 +593,17 @@ function ExamContent() {
               <option value="all">전체 문제</option>
             </select>
 
-            <label className="flex items-center gap-2 cursor-pointer bg-surface-container-low border border-outline-variant px-3 py-1.5 rounded-md text-xs sm:text-sm text-on-surface select-none font-medium">
+            <label
+              className="flex items-center gap-2 cursor-pointer bg-surface-container-low border border-outline-variant px-3 py-1.5 rounded-md text-xs sm:text-sm text-on-surface select-none font-medium"
+              title="아직 한 번도 풀지 않은 문제만 필터링합니다"
+            >
               <input
                 type="checkbox"
                 checked={pendingUnsolved}
                 onChange={(e) => setPendingUnsolved(e.target.checked)}
                 className="accent-primary w-3.5 h-3.5 cursor-pointer"
               />
-              <span>안 푼 문제 우선</span>
+              <span>안 푼 문제만 보기</span>
             </label>
 
             <label className="flex items-center gap-2 cursor-pointer bg-surface-container-low border border-outline-variant px-3 py-1.5 rounded-md text-xs sm:text-sm text-on-surface select-none font-medium">
@@ -965,6 +1160,13 @@ function ExamContent() {
           </div>
         </div>
       )}
+
+      {/* 🌟 출제 문항 수정 내역 1회성 안내 모달 */}
+      <QuestionRevisionNoticeModal
+        isOpen={isRevisionNoticeOpen}
+        questions={revisionNoticeQuestions}
+        onConfirm={handleConfirmRevisionNotice}
+      />
 
       {/* 🌟 최상단으로 이동 플로팅 버튼 */}
       <button

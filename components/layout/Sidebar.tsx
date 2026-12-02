@@ -74,8 +74,9 @@ export function Sidebar({
 }: SidebarProps) {
   const pathname = usePathname();
   const { data: session } = useSession();
+  const mounted = useMounted();
   const { theme, setTheme, resolvedTheme } = useTheme();
-  const isDark = (resolvedTheme || theme) === "dark";
+  const isDark = mounted && (resolvedTheme || theme) === "dark";
 
   const toggleTheme = () => {
     setTheme(isDark ? "light" : "dark");
@@ -103,68 +104,139 @@ export function Sidebar({
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const [isNotifLoading, setIsNotifLoading] = useState(false);
 
-  const loadNotifications = useCallback(async () => {
-    if (!session?.user?.email) return;
-    setIsNotifLoading(true);
+  const loadNotifications = useCallback(
+    async (silent = false) => {
+      if (!session?.user?.email) return;
+      if (!silent) setIsNotifLoading(true);
+      try {
+        const res = await fetch("/api/notifications", { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.notifications)) {
+            setNotifications(data.notifications);
+          }
+          if (typeof data.unreadCount === "number") {
+            setUnreadNotifCount(data.unreadCount);
+          }
+        }
+      } catch {
+      } finally {
+        if (!silent) setIsNotifLoading(false);
+      }
+    },
+    [session?.user?.email],
+  );
+
+  const loadPendingFeedback = useCallback(async () => {
+    if (session?.user?.role !== "admin") return;
     try {
-      const res = await fetch("/api/notifications");
+      const res = await fetch("/api/feedback?limit=1", { cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
-        if (Array.isArray(data.notifications)) {
-          setNotifications(data.notifications);
-        }
-        if (typeof data.unreadCount === "number") {
-          setUnreadNotifCount(data.unreadCount);
+        if (typeof data.pendingCount === "number") {
+          setPendingFeedbackCount(data.pendingCount);
         }
       }
-    } catch {
-    } finally {
-      setIsNotifLoading(false);
-    }
-  }, [session?.user?.email]);
-
-  useEffect(() => {
-    let ignore = false;
-    async function checkPendingFeedback() {
-      if (session?.user?.role === "admin") {
-        try {
-          const res = await fetch("/api/feedback?limit=1");
-          if (res.ok && !ignore) {
-            const data = await res.json();
-            if (typeof data.pendingCount === "number") {
-              setPendingFeedbackCount(data.pendingCount);
-            }
-          }
-        } catch {}
-      }
-    }
-    checkPendingFeedback();
-    return () => {
-      ignore = true;
-    };
+    } catch {}
   }, [session?.user?.role]);
 
+  const totalAlarmCount =
+    unreadNotifCount + (session?.user?.role === "admin" ? pendingFeedbackCount : 0);
+
   useEffect(() => {
-    if (!session?.user?.email) return;
+    if (typeof window === "undefined") return;
+    window.dispatchEvent(
+      new CustomEvent("onequiz:nav-alarm-count", {
+        detail: { total: totalAlarmCount },
+      }),
+    );
+  }, [totalAlarmCount]);
+
+  useEffect(() => {
+    if (!session?.user?.email && session?.user?.role !== "admin") return;
+
     const initTimer = setTimeout(() => {
       loadNotifications();
+      loadPendingFeedback();
     }, 0);
+
+    // 1. 실시간 SSE 스트림 연결 (새 초대, 수락/거절, 백로그 공유, 피드백/오류신고 즉시 수신)
+    let eventSource: EventSource | null = null;
+    if (session?.user?.email && typeof EventSource !== "undefined") {
+      try {
+        eventSource = new EventSource("/api/notifications/stream");
+        eventSource.onmessage = (event) => {
+          try {
+            const payload = JSON.parse(event.data) as { type?: string; reason?: string };
+            if (payload.type === "notifications") {
+              loadNotifications(true);
+              if (payload.reason && payload.reason.startsWith("collab_")) {
+                window.dispatchEvent(new CustomEvent("onequiz:collab-updated"));
+              }
+            } else if (payload.type === "feedback") {
+              loadPendingFeedback();
+              window.dispatchEvent(new CustomEvent("onequiz:feedback-count-updated"));
+            }
+          } catch {
+            // ignore malformed heartbeat/event
+          }
+        };
+      } catch {
+        // fallback polling handles updates if SSE fails
+      }
+    }
+
+    // 2. 동일 브라우저 다른 탭 간 즉시 동기화 (BroadcastChannel)
+    let bc: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        bc = new BroadcastChannel("onequiz_notifications");
+        bc.onmessage = () => {
+          loadNotifications(true);
+          loadPendingFeedback();
+        };
+      } catch {
+        bc = null;
+      }
+    }
+
+    // 3. 백업 폴링(15초) + 포커스/가시성 복귀 즉시 갱신
     const intervalId = setInterval(() => {
-      loadNotifications();
+      loadNotifications(true);
+      loadPendingFeedback();
     }, 15000);
-    const handleCustomUpdate = () => {
-      loadNotifications();
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        loadNotifications(true);
+        loadPendingFeedback();
+      }
     };
+
+    const handleCustomUpdate = () => {
+      loadNotifications(true);
+      loadPendingFeedback();
+      try {
+        bc?.postMessage({ type: "sync", ts: Date.now() });
+      } catch {}
+    };
+
     window.addEventListener("onequiz:notifications-updated", handleCustomUpdate);
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+
     return () => {
       clearTimeout(initTimer);
       clearInterval(intervalId);
+      if (eventSource) eventSource.close();
+      if (bc) bc.close();
       window.removeEventListener("onequiz:notifications-updated", handleCustomUpdate);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
     };
-  }, [session?.user?.email, loadNotifications]);
+  }, [session?.user?.email, session?.user?.role, loadNotifications, loadPendingFeedback]);
 
   // 🌟 축소 모드일 때 클리핑 없는 뷰포트 고정 플로팅 말풍선(툴팁) 위치 상태
-  const mounted = useMounted();
   const [hoveredNav, setHoveredNav] = useState<{
     label: string;
     x: number;
@@ -523,20 +595,18 @@ export function Sidebar({
               <Settings className="w-4 h-4" />
             </Link>
 
-            {/* 알림 (협업 요청 수락/거절 위젯 + 관리자 피드백 알람 배지 연동) */}
+            {/* 알림 (협업 요청 수락/거절 위젯 + 관리자 피드백 알람 배지 실시간 연동) */}
             <button
               type="button"
               onClick={() => {
                 setIsNotifOpen((prev) => !prev);
                 loadNotifications();
+                loadPendingFeedback();
               }}
               onMouseEnter={(e) => {
-                const totalBadge =
-                  unreadNotifCount +
-                  (session?.user?.role === "admin" ? pendingFeedbackCount : 0);
                 handleMouseEnterItem(
                   e,
-                  totalBadge > 0 ? `알림 센터 (${totalBadge}건)` : "알림 센터"
+                  totalAlarmCount > 0 ? `알림 센터 (${totalAlarmCount}건)` : "알림 센터"
                 );
               }}
               onMouseLeave={handleMouseLeaveItem}
@@ -544,21 +614,15 @@ export function Sidebar({
               title={
                 isIconOnly
                   ? undefined
-                  : unreadNotifCount > 0
-                  ? `알림 (${unreadNotifCount}건 미확인)`
+                  : totalAlarmCount > 0
+                  ? `알림 (${totalAlarmCount}건 미확인)`
                   : "알림 & 협업 요청"
               }
             >
-              <Bell className="w-4 h-4" />
-              {(unreadNotifCount > 0 ||
-                (session?.user?.role === "admin" && pendingFeedbackCount > 0)) && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-error text-on-error text-[10px] font-bold flex items-center justify-center leading-none">
-                  {unreadNotifCount +
-                    (session?.user?.role === "admin" ? pendingFeedbackCount : 0) >
-                  99
-                    ? "99+"
-                    : unreadNotifCount +
-                      (session?.user?.role === "admin" ? pendingFeedbackCount : 0)}
+              <Bell className={`w-4 h-4 ${totalAlarmCount > 0 ? "text-primary" : ""}`} />
+              {totalAlarmCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-error text-on-error text-[10px] font-extrabold flex items-center justify-center leading-none shadow-xs ring-2 ring-surface-container-lowest animate-in zoom-in-75 duration-150 tabular-nums">
+                  {totalAlarmCount > 99 ? "99+" : totalAlarmCount}
                 </span>
               )}
             </button>
@@ -669,7 +733,9 @@ export function Sidebar({
         isLoading={isNotifLoading}
         isAdmin={session?.user?.role === "admin"}
         pendingFeedbackCount={pendingFeedbackCount}
-        onRefresh={loadNotifications}
+        onRefresh={async () => {
+          await Promise.all([loadNotifications(), loadPendingFeedback()]);
+        }}
       />
     </>
   );

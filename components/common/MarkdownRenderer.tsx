@@ -8,6 +8,7 @@ import remarkBreaks from "remark-breaks";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { atomDark, oneLight } from "react-syntax-highlighter/dist/cjs/styles/prism";
 import { getThemeById } from "@/lib/themes/themeList";
+import { useMounted } from "@/lib/hooks/useMounted";
 
 export interface MarkdownRendererProps {
   /** 렌더링할 마크다운 원문 문자열 */
@@ -74,8 +75,9 @@ export function MarkdownRenderer({
   currentTheme,
   className = "",
 }: MarkdownRendererProps) {
+  const mounted = useMounted();
   const { theme: activeTheme } = useTheme();
-  const resolvedThemeId = currentTheme ?? activeTheme ?? "light";
+  const resolvedThemeId = mounted ? (currentTheme ?? activeTheme ?? "light") : "light";
   const isDark = getThemeById(resolvedThemeId).type === "dark";
 
   const cleanCodeStyle = useMemo(() => {

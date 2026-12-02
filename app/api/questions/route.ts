@@ -324,15 +324,39 @@ async function handlePut(req: Request) {
     );
   }
 
-  // 4-2. 단일 문제 수정 (개별 풀이 기록 초기화 처리 포함)
-  const { _id, ...updateData } = body;
+  // 4-2. 단일 문제 수정 (개별 풀이 기록 초기화 및 수정 내역/사유 기록 포함)
+  const { _id, revisionSummary, revisionReason, ...updateData } = body;
   if (!_id) return NextResponse.json({ success: false, error: 'Question ID is required' }, { status: 400 });
 
   if (Array.isArray(updateData.history) && updateData.history.length === 0) {
     await QuestionAttempt.deleteMany({ questionId: _id });
   }
 
-  const updatedQuestion = await Question.findByIdAndUpdate(_id, updateData, { returnDocument: 'after' });
+  const trimmedSummary = typeof revisionSummary === "string" ? revisionSummary.trim() : "";
+  const trimmedReason = typeof revisionReason === "string" ? revisionReason.trim() : "";
+
+  let updatedQuestion;
+  if (trimmedSummary || trimmedReason) {
+    const session = await getServerSession(authOptions);
+    const revisionEntry = {
+      summary: trimmedSummary || "문항 내용 수정",
+      reason: trimmedReason || "문항 정확성 및 가독성 개선",
+      updatedAt: new Date(),
+      updatedBy: session?.user?.name || session?.user?.email || "관리자",
+    };
+
+    updatedQuestion = await Question.findByIdAndUpdate(
+      _id,
+      {
+        $set: { ...updateData, latestRevision: revisionEntry },
+        $push: { revisionHistory: revisionEntry },
+      },
+      { returnDocument: 'after' },
+    );
+  } else {
+    updatedQuestion = await Question.findByIdAndUpdate(_id, { $set: updateData }, { returnDocument: 'after' });
+  }
+
   return NextResponse.json({ success: true, data: updatedQuestion }, { status: 200 });
 }
 

@@ -3,6 +3,7 @@ import dbConnect from "@/lib/mongodb";
 import Report from "@/models/Report";
 import Feedback from "@/models/Feedback";
 import { sendFeedbackNotificationEmail } from "@/lib/email";
+import { emitAdminFeedbackChange } from "@/lib/notificationEmitter";
 
 // GET: 관리자가 미해결된 신고 알림 목록 조회
 export async function GET() {
@@ -73,6 +74,8 @@ export async function POST(request: Request) {
       userName: "문제 오류 제보",
     }).catch((err) => console.error("Failed to send report email notification:", err));
 
+    emitAdminFeedbackChange("report_created");
+
     return NextResponse.json(
       {
         success: true,
@@ -101,6 +104,8 @@ export async function PUT(request: Request) {
 
     // 연동된 Feedback 문서도 해결 완료로 동기화
     await Feedback.findOneAndUpdate({ reportId }, { status: "resolved" });
+
+    emitAdminFeedbackChange("report_resolved");
 
     return NextResponse.json({ success: true }, { status: 200 });
   } catch (error) {

@@ -148,7 +148,6 @@ export function AdminFeedbackModule() {
   ) => {
     setIsUpdatingFeedback((prev) => ({ ...prev, [id]: true }));
     try {
-      const targetFb = feedbacks.find((f) => f._id === id);
       const res = await fetch("/api/feedback", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -163,23 +162,21 @@ export function AdminFeedbackModule() {
         const data = await res.json();
         const updatedItem: FeedbackItem = data.feedback;
 
+        // 서버가 계산한 최신 배지 카운트를 즉시 동기화 (전체 탭/임시 저장/상태 전환 모두 대응)
+        if (typeof data.pendingCount === "number") {
+          setCounts({
+            activeCount: data.activeCount ?? 0,
+            completedCount: data.completedCount ?? 0,
+            allCount: data.allCount ?? 0,
+            pendingCount: data.pendingCount ?? 0,
+            inProgressCount: data.inProgressCount ?? 0,
+            resolvedCount: data.resolvedCount ?? 0,
+          });
+        }
+
         // 접수함에서 완료 처리한 경우: 접수함에서 즉시 제외하여 완료 보관함으로 이동
         if (activeTab === "active" && (newStatus === "resolved" || newStatus === "dismissed")) {
           setFeedbacks((prev) => prev.filter((fb) => fb._id !== id));
-          setCounts((prev) => ({
-            ...prev,
-            activeCount: Math.max(0, prev.activeCount - 1),
-            completedCount: prev.completedCount + 1,
-            pendingCount:
-              targetFb?.status === "pending"
-                ? Math.max(0, prev.pendingCount - 1)
-                : prev.pendingCount,
-            inProgressCount:
-              targetFb?.status === "in_progress"
-                ? Math.max(0, prev.inProgressCount - 1)
-                : prev.inProgressCount,
-            resolvedCount: newStatus === "resolved" ? prev.resolvedCount + 1 : prev.resolvedCount,
-          }));
           toast.success("해결 완료되어 '완료 보관함'으로 이동되었습니다.");
         }
         // 완료 보관함에서 다시 접수함으로 복원한 경우: 보관함에서 즉시 제외하여 접수함으로 이동
@@ -188,24 +185,20 @@ export function AdminFeedbackModule() {
           (newStatus === "pending" || newStatus === "in_progress")
         ) {
           setFeedbacks((prev) => prev.filter((fb) => fb._id !== id));
-          setCounts((prev) => ({
-            ...prev,
-            completedCount: Math.max(0, prev.completedCount - 1),
-            activeCount: prev.activeCount + 1,
-            pendingCount: newStatus === "pending" ? prev.pendingCount + 1 : prev.pendingCount,
-            inProgressCount:
-              newStatus === "in_progress" ? prev.inProgressCount + 1 : prev.inProgressCount,
-            resolvedCount:
-              targetFb?.status === "resolved"
-                ? Math.max(0, prev.resolvedCount - 1)
-                : prev.resolvedCount,
-          }));
           toast.info("피드백이 접수함으로 다시 이동되었습니다.");
+        } else if (feedbackStatusFilter !== "ALL" && newStatus !== feedbackStatusFilter) {
+          setFeedbacks((prev) => prev.filter((fb) => fb._id !== id));
+          toast.success("피드백 상태 및 답변이 저장되었습니다.");
         } else {
           setFeedbacks((prev) =>
             prev.map((fb) => (fb._id === id ? { ...fb, ...updatedItem } : fb)),
           );
           toast.success("피드백 상태 및 답변이 저장되었습니다.");
+        }
+
+        // 사이드바/알림창/설정 레이아웃 배지 즉시 동기화
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("onequiz:notifications-updated"));
         }
       } else {
         const err = await res.json();

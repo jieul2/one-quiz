@@ -15,11 +15,12 @@ import {
   Loader2,
   Save,
   AlertCircle,
+  FileEdit,
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/common/MarkdownRenderer";
 import { toast } from "@/lib/toast";
 import { alertModal } from "@/lib/alert";
-import { invalidateQuestionsCache } from "@/lib/questionsClient";
+import { invalidateQuestionsCache, QuestionRevision } from "@/lib/questionsClient";
 
 export interface QuestionData {
   _id?: string;
@@ -33,6 +34,7 @@ export interface QuestionData {
   correctAnswer: string[];
   explanation?: string;
   isActive?: boolean;
+  latestRevision?: QuestionRevision;
 }
 
 export interface QuestionFormModalProps {
@@ -59,6 +61,9 @@ const defaultFormData = {
   correctAnswer: ["1"],
   currentTagInput: "",
   explanation: "",
+  revisionSummary: "",
+  revisionReason: "",
+  existingRevision: null as QuestionRevision | null,
 };
 
 export function QuestionFormModal({
@@ -122,6 +127,9 @@ export function QuestionFormModal({
         correctAnswer: parseCorrectAnswers(initialData.correctAnswer),
         currentTagInput: "",
         explanation: initialData.explanation || "",
+        revisionSummary: "",
+        revisionReason: "",
+        existingRevision: initialData.latestRevision || null,
       });
       return;
     }
@@ -149,6 +157,9 @@ export function QuestionFormModal({
               correctAnswer: parseCorrectAnswers(q.correctAnswer),
               currentTagInput: "",
               explanation: q.explanation || "",
+              revisionSummary: "",
+              revisionReason: "",
+              existingRevision: q.latestRevision || null,
             });
           }
         })
@@ -281,7 +292,13 @@ export function QuestionFormModal({
       options: formData.questionType === "multiple-choice" ? formData.options : [],
       correctAnswer: finalAnswers,
       explanation: formData.explanation,
-      ...(editMode && submitId ? { _id: submitId } : {}),
+      ...(editMode && submitId
+        ? {
+            _id: submitId,
+            revisionSummary: formData.revisionSummary,
+            revisionReason: formData.revisionReason,
+          }
+        : {}),
     };
 
     setIsSaving(true);
@@ -781,6 +798,55 @@ export function QuestionFormModal({
                       className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl p-3 text-xs sm:text-sm focus:border-primary focus:outline-none text-on-surface placeholder:text-on-surface-variant/50 transition-colors leading-relaxed"
                     />
                   </div>
+
+                  {/* 수정 내역 및 수정 이유 (수정 모드 전용, 응시자 1회 안내용) */}
+                  {editMode && (
+                    <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3.5 space-y-3">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
+                          <FileEdit size={15} />
+                          <span className="text-xs sm:text-sm font-bold">
+                            문항 수정 내용 & 수정 이유 (선택 · 입력 시 응시자 1회 안내)
+                          </span>
+                        </div>
+                        {formData.existingRevision?.summary && (
+                          <span className="text-[11px] text-on-surface-variant">
+                            최근 수정: {formData.existingRevision.summary}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="space-y-2.5">
+                        <div>
+                          <label className="block text-[11px] font-semibold mb-1 text-on-surface-variant">
+                            수정 내용 (무엇을 수정했나요?)
+                          </label>
+                          <input
+                            type="text"
+                            name="revisionSummary"
+                            value={formData.revisionSummary}
+                            onChange={handleChange}
+                            placeholder="예: 보기 2번 오탈자 수정 및 정답 정정"
+                            className="w-full bg-surface-container-lowest border border-outline-variant rounded-lg px-3 py-2 text-xs sm:text-sm focus:border-primary focus:outline-none text-on-surface placeholder:text-on-surface-variant/50 transition-colors"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-semibold mb-1 text-on-surface-variant">
+                            수정 이유 (왜 수정했나요?)
+                          </label>
+                          <textarea
+                            name="revisionReason"
+                            value={formData.revisionReason}
+                            onChange={handleChange}
+                            rows={2}
+                            placeholder="예: 기존 보기에 모호한 표현이 있어 실제 기출문제 기준으로 명확하게 수정했습니다."
+                            className="w-full bg-surface-container-lowest border border-outline-variant rounded-lg p-2.5 text-xs sm:text-sm focus:border-primary focus:outline-none text-on-surface placeholder:text-on-surface-variant/50 transition-colors leading-relaxed"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   {/* 모달 하단 액션 버튼 */}
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-outline-variant">

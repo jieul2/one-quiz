@@ -59,6 +59,9 @@ export function FeedbackModal() {
       if (res.ok) {
         setIsSubmitted(true);
         toast.success("소중한 피드백이 관리자에게 안전하게 전달되었습니다!");
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("onequiz:notifications-updated"));
+        }
         setTimeout(() => {
           setIsSubmitted(false);
           setIsOpen(false);

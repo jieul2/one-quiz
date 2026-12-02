@@ -36,7 +36,7 @@ export function SettingsLayout({ activeModule, children }: SettingsLayoutProps) 
     async function loadPendingCount() {
       if (!isAdmin) return;
       try {
-        const res = await fetch("/api/feedback?limit=1");
+        const res = await fetch("/api/feedback?limit=1", { cache: "no-store" });
         if (res.ok && !ignore) {
           const data = await res.json();
           if (typeof data.pendingCount === "number") {
@@ -46,8 +46,15 @@ export function SettingsLayout({ activeModule, children }: SettingsLayoutProps) 
       } catch {}
     }
     loadPendingCount();
+    const handleNotifUpdate = () => {
+      loadPendingCount();
+    };
+    window.addEventListener("onequiz:notifications-updated", handleNotifUpdate);
+    window.addEventListener("onequiz:feedback-count-updated", handleNotifUpdate);
     return () => {
       ignore = true;
+      window.removeEventListener("onequiz:notifications-updated", handleNotifUpdate);
+      window.removeEventListener("onequiz:feedback-count-updated", handleNotifUpdate);
     };
   }, [isAdmin]);
 

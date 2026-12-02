@@ -1,5 +1,12 @@
 import mongoose, { Schema, Document } from "mongoose";
 
+export interface IQuestionRevision {
+  summary: string;
+  reason: string;
+  updatedAt: Date;
+  updatedBy?: string;
+}
+
 export interface IQuestion extends Document {
   subject?: string; // 과목명 (문자열 호환)
   subjectId?: mongoose.Types.ObjectId; // 분리된 과목 스키마 참조용 (선택)
@@ -12,6 +19,8 @@ export interface IQuestion extends Document {
   correctAnswer: string[]; // 주관식/객관식 복수 정답 대응 배열
   explanation?: string;
   isActive: boolean; // 문제 활성화 여부
+  latestRevision?: IQuestionRevision;
+  revisionHistory?: IQuestionRevision[];
   history: {
     userEmail?: string;
     isCorrect: boolean;
@@ -57,6 +66,23 @@ const QuestionSchema: Schema = new Schema({
     },
   },
   explanation: { type: String },
+  latestRevision: {
+    summary: { type: String },
+    reason: { type: String },
+    updatedAt: { type: Date },
+    updatedBy: { type: String },
+  },
+  revisionHistory: {
+    type: [
+      {
+        summary: { type: String, required: true },
+        reason: { type: String, required: true },
+        updatedAt: { type: Date, default: Date.now },
+        updatedBy: { type: String },
+      },
+    ],
+    default: [],
+  },
   history: {
     type: [
       {
