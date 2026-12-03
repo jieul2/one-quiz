@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import {
   MessageSquareText,
@@ -14,6 +15,7 @@ import {
   Send,
   X,
   CalendarPlus,
+  Megaphone,
 } from "lucide-react";
 import { toast } from "@/lib/toast";
 
@@ -29,7 +31,7 @@ interface PostData {
   _id: string;
   authorEmail: string;
   authorName: string;
-  category: "자유" | "질문답변" | "정보공유" | "일상·라이프" | "프로젝트" | "스터디모집" | "시험후기";
+  category: "공지" | "자유" | "질문답변" | "정보공유" | "일상·라이프" | "프로젝트" | "스터디모집" | "시험후기";
   title: string;
   content: string;
   tags: string[];
@@ -40,15 +42,18 @@ interface PostData {
   createdAt: string;
 }
 
-const CATEGORIES = ["전체", "자유", "질문답변", "정보공유", "일상·라이프", "프로젝트", "스터디모집", "시험후기"];
+const CATEGORIES = ["전체", "공지", "자유", "질문답변", "정보공유", "일상·라이프", "프로젝트", "스터디모집", "시험후기"];
 
 export function BoardView() {
+  const searchParams = useSearchParams();
+  const initialCategoryParam = searchParams.get("category");
   const { data: session } = useSession();
   const userEmail = session?.user?.email;
+  const isAdmin = session?.user?.role === "admin";
 
   const [posts, setPosts] = useState<PostData[]>([]);
   const [categories, setCategories] = useState<string[]>(CATEGORIES);
-  const [selectedCategory, setSelectedCategory] = useState("전체");
+  const [selectedCategory, setSelectedCategory] = useState(initialCategoryParam || "전체");
   const [searchQuery, setSearchQuery] = useState("");
   const [sortOption, setSortOption] = useState<"latest" | "popular">("latest");
   const [isLoading, setIsLoading] = useState(true);
@@ -63,7 +68,7 @@ export function BoardView() {
           const data = await res.json();
           if (Array.isArray(data.categories) && data.categories.length > 0) {
             const names = data.categories.map((c: { name: string }) => c.name);
-            setCategories(["전체", ...names]);
+            setCategories(Array.from(new Set(["전체", "공지", ...names])));
           }
         }
       } catch {}
@@ -379,7 +384,14 @@ export function BoardView() {
               >
                 <div className="space-y-1.5 flex-1 min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="ui-badge px-2 py-0.5 rounded bg-surface-container text-primary font-bold">
+                    <span
+                      className={`ui-badge px-2 py-0.5 rounded font-bold flex items-center gap-1 shrink-0 ${
+                        post.category === "공지"
+                          ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
+                          : "bg-surface-container text-primary"
+                      }`}
+                    >
+                      {post.category === "공지" && <Megaphone size={11} />}
                       {post.category}
                     </span>
                     <h3 className="ui-card-title text-on-surface group-hover:text-primary transition-colors truncate">
@@ -457,7 +469,7 @@ export function BoardView() {
                     className="w-full px-3 py-2 bg-surface-container-low border border-outline-variant rounded-md text-xs text-on-surface outline-hidden focus:border-primary font-medium"
                   >
                     {categories
-                      .filter((c) => c !== "전체")
+                      .filter((c) => c !== "전체" && (c !== "공지" || isAdmin))
                       .map((cat) => (
                         <option key={cat} value={cat}>
                           {cat}

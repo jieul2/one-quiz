@@ -1,7 +1,8 @@
 "use client";
 
 import React from "react";
-import { FileEdit, X, CheckCircle2, Info, CalendarClock } from "lucide-react";
+import Link from "next/link";
+import { FileEdit, X, CheckCircle2, Info, CalendarClock, Megaphone } from "lucide-react";
 import { QuestionItem } from "@/lib/questionsClient";
 
 interface QuestionRevisionNoticeModalProps {
@@ -123,7 +124,16 @@ export function QuestionRevisionNoticeModal({
         </div>
 
         {/* 푸터 */}
-        <div className="px-5 py-3.5 border-t border-outline-variant bg-surface-container-low flex items-center justify-end gap-2">
+        <div className="px-5 py-3.5 border-t border-outline-variant bg-surface-container-low flex flex-wrap items-center justify-between gap-2">
+          <Link
+            href="/board?category=%EA%B3%B5%EC%A7%80"
+            onClick={onConfirm}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-outline-variant bg-surface-container hover:bg-surface-container-high text-on-surface ui-caption font-semibold transition-colors"
+          >
+            <Megaphone size={14} className="text-primary" />
+            <span>커뮤니티 수정 공지 보기</span>
+          </Link>
+
           <button
             type="button"
             onClick={onConfirm}

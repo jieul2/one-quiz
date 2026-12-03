@@ -7,6 +7,7 @@ export interface ITask extends Document {
   memo?: string;
   dueDate?: string | null;
   completed: boolean;
+  completedAt?: Date | null;
   order: number;
   createdAt: Date;
   updatedAt: Date;
@@ -20,6 +21,7 @@ const TaskSchema = new mongoose.Schema(
     memo: { type: String, default: "" },
     dueDate: { type: String, default: null },
     completed: { type: Boolean, default: false },
+    completedAt: { type: Date, default: null },
     order: { type: Number, default: 0 },
   },
   { timestamps: true },

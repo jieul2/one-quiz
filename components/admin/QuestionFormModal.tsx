@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect } from "react";
 import {
   X,
   Eye,
@@ -16,8 +16,15 @@ import {
   Save,
   AlertCircle,
   FileEdit,
+  Image as ImageIcon,
+  Crop,
+  Trash2,
+  Megaphone,
+  ChevronDown,
+  ChevronRight,
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/common/MarkdownRenderer";
+import { ImageCropUploadModal } from "@/components/common/ImageCropUploadModal";
 import { toast } from "@/lib/toast";
 import { alertModal } from "@/lib/alert";
 import { invalidateQuestionsCache, QuestionRevision } from "@/lib/questionsClient";
@@ -30,6 +37,7 @@ export interface QuestionData {
   questionType: "multiple-choice" | "short-answer";
   title: string;
   codeSnippet?: string;
+  imageUrl?: string;
   options?: string[];
   correctAnswer: string[];
   explanation?: string;
@@ -57,13 +65,18 @@ const defaultFormData = {
   questionType: "multiple-choice" as "multiple-choice" | "short-answer",
   title: "",
   codeSnippet: "",
+  imageUrl: "",
   options: ["", "", "", ""],
   correctAnswer: ["1"],
   currentTagInput: "",
   explanation: "",
   revisionSummary: "",
   revisionReason: "",
+  publishToCommunity: false,
   existingRevision: null as QuestionRevision | null,
+  showSnippetCard: false,
+  showImageCard: false,
+  showRevisionCard: false,
 };
 
 export function QuestionFormModal({
@@ -84,6 +97,8 @@ export function QuestionFormModal({
   const [isSaving, setIsSaving] = useState(false);
   const [isPreviewMode, setIsPreviewMode] = useState(false);
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [cropTargetFile, setCropTargetFile] = useState<File | null>(null);
+  const [isCropModalOpen, setIsCropModalOpen] = useState(false);
 
   const editMode = Boolean(targetId || questionId || initialData?._id);
 
@@ -120,6 +135,7 @@ export function QuestionFormModal({
         questionType: initialData.questionType || "multiple-choice",
         title: initialData.title || "",
         codeSnippet: initialData.codeSnippet || "",
+        imageUrl: initialData.imageUrl || "",
         options:
           initialData.options && initialData.options.length >= 2
             ? initialData.options
@@ -129,7 +145,11 @@ export function QuestionFormModal({
         explanation: initialData.explanation || "",
         revisionSummary: "",
         revisionReason: "",
+        publishToCommunity: false,
         existingRevision: initialData.latestRevision || null,
+        showSnippetCard: Boolean((initialData.codeSnippet || "").trim()),
+        showImageCard: Boolean((initialData.imageUrl || "").trim()),
+        showRevisionCard: false,
       });
       return;
     }
@@ -153,13 +173,18 @@ export function QuestionFormModal({
               questionType: q.questionType || "multiple-choice",
               title: q.title || "",
               codeSnippet: q.codeSnippet || "",
+              imageUrl: q.imageUrl || "",
               options: q.options && q.options.length >= 2 ? q.options : ["", "", "", ""],
               correctAnswer: parseCorrectAnswers(q.correctAnswer),
               currentTagInput: "",
               explanation: q.explanation || "",
               revisionSummary: "",
               revisionReason: "",
+              publishToCommunity: false,
               existingRevision: q.latestRevision || null,
+              showSnippetCard: Boolean((q.codeSnippet || "").trim()),
+              showImageCard: Boolean((q.imageUrl || "").trim()),
+              showRevisionCard: false,
             });
           }
         })
@@ -289,6 +314,7 @@ export function QuestionFormModal({
       questionType: formData.questionType,
       title: formData.title,
       codeSnippet: formData.codeSnippet,
+      imageUrl: formData.imageUrl.trim(),
       options: formData.questionType === "multiple-choice" ? formData.options : [],
       correctAnswer: finalAnswers,
       explanation: formData.explanation,
@@ -297,6 +323,7 @@ export function QuestionFormModal({
             _id: submitId,
             revisionSummary: formData.revisionSummary,
             revisionReason: formData.revisionReason,
+            publishToCommunity: formData.publishToCommunity,
           }
         : {}),
     };
@@ -317,6 +344,9 @@ export function QuestionFormModal({
         toast.success(
           editMode ? "문제가 성공적으로 수정되었습니다." : "새 문제가 성공적으로 등록되었습니다."
         );
+        if (resData.communityPostCreated) {
+          toast.info("커뮤니티 [공지] 게시판에도 문항 수정 공지가 등록되었습니다.");
+        }
 
         if (onSuccess) {
           onSuccess(savedQ);
@@ -474,6 +504,17 @@ export function QuestionFormModal({
                       {formData.codeSnippet && (
                         <div className="bg-surface-container-low text-on-surface p-4 rounded-xl text-xs overflow-x-auto border border-outline-variant leading-relaxed max-w-none font-mono">
                           <MarkdownRenderer content={formData.codeSnippet} />
+                        </div>
+                      )}
+
+                      {formData.imageUrl && (
+                        <div className="w-full aspect-video rounded-xl overflow-hidden border border-outline-variant bg-surface-container-low">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={formData.imageUrl}
+                            alt="문항 첨부 이미지 미리보기"
+                            className="w-full h-full object-cover"
+                          />
                         </div>
                       )}
 
@@ -661,19 +702,137 @@ export function QuestionFormModal({
                     />
                   </div>
 
-                  {/* 코드 스니펫 */}
-                  <div>
-                    <label className="block text-xs sm:text-sm font-semibold mb-1.5 text-on-surface flex items-center gap-1.5">
-                      <Code size={15} className="text-primary" /> 코드 스니펫 / 첨부 텍스트 (선택)
-                    </label>
-                    <textarea
-                      name="codeSnippet"
-                      value={formData.codeSnippet}
-                      onChange={handleChange}
-                      rows={4}
-                      placeholder="소스코드 또는 알고리즘 입력 (```java, ```css 마크다운 지원)..."
-                      className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl p-3 text-xs sm:text-sm focus:border-primary focus:outline-none text-on-surface placeholder:text-on-surface-variant/50 font-mono transition-colors"
-                    />
+                  {/* 코드 스니펫 (접기/펼치기 가능) */}
+                  <div className="rounded-xl border border-outline-variant bg-surface-container-low/50 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormData((prev) => ({ ...prev, showSnippetCard: !prev.showSnippetCard }))
+                      }
+                      className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-surface-container-low transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Code size={15} className="text-primary shrink-0" />
+                        <span className="text-xs sm:text-sm font-semibold text-on-surface truncate">
+                          코드 스니펫 / 첨부 텍스트 (선택)
+                        </span>
+                        {formData.codeSnippet.trim() && (
+                          <span className="px-1.5 py-0.5 rounded bg-primary/10 text-primary text-[10px] font-bold shrink-0">
+                            입력됨
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1 text-[11px] text-on-surface-variant shrink-0">
+                        <span>{formData.showSnippetCard ? "접기" : "열기"}</span>
+                        {formData.showSnippetCard ? (
+                          <ChevronDown size={15} />
+                        ) : (
+                          <ChevronRight size={15} />
+                        )}
+                      </div>
+                    </button>
+
+                    {formData.showSnippetCard && (
+                      <div className="px-4 pb-4 pt-1 border-t border-outline-variant/60">
+                        <textarea
+                          name="codeSnippet"
+                          value={formData.codeSnippet}
+                          onChange={handleChange}
+                          rows={4}
+                          placeholder="소스코드 또는 알고리즘 입력 (```java, ```css 마크다운 지원)..."
+                          className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl p-3 text-xs sm:text-sm focus:border-primary focus:outline-none text-on-surface placeholder:text-on-surface-variant/50 font-mono transition-colors"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 문제 첨부 이미지 (접기/펼치기 가능, 16:9 고정 크롭 후 Cloudinary 업로드) */}
+                  <div className="rounded-xl border border-outline-variant bg-surface-container-low/50 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormData((prev) => ({ ...prev, showImageCard: !prev.showImageCard }))
+                      }
+                      className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-surface-container-low transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <ImageIcon size={15} className="text-primary shrink-0" />
+                        <span className="text-xs sm:text-sm font-semibold text-on-surface truncate">
+                          문제 첨부 사진 (선택 · 16:9 카드 꽉 채움)
+                        </span>
+                        {formData.imageUrl && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold shrink-0">
+                            첨부됨
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1 text-[11px] text-on-surface-variant shrink-0">
+                        <span>{formData.showImageCard ? "접기" : "열기"}</span>
+                        {formData.showImageCard ? (
+                          <ChevronDown size={15} />
+                        ) : (
+                          <ChevronRight size={15} />
+                        )}
+                      </div>
+                    </button>
+
+                    {formData.showImageCard && (
+                      <div className="px-4 pb-4 pt-2 border-t border-outline-variant/60 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-[11px] text-on-surface-variant">
+                            사진 크기가 들쭉날쭉하지 않도록 업로드 전 16:9(1200×675) 고정 크기로 자른 뒤 Cloudinary에 저장합니다.
+                          </p>
+
+                          <div className="flex items-center gap-2">
+                            <label className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-on-primary text-xs font-bold hover:opacity-90 cursor-pointer shadow-xs transition-opacity">
+                              <Crop size={13} />
+                              <span>{formData.imageUrl ? "사진 교체" : "사진 선택 & 자르기"}</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const picked = e.target.files?.[0];
+                                  if (picked) {
+                                    setCropTargetFile(picked);
+                                    setIsCropModalOpen(true);
+                                  }
+                                  e.target.value = "";
+                                }}
+                              />
+                            </label>
+                            {formData.imageUrl && (
+                              <button
+                                type="button"
+                                onClick={() => setFormData((prev) => ({ ...prev, imageUrl: "" }))}
+                                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-outline-variant bg-surface-container hover:bg-surface-container-high text-error text-xs font-semibold cursor-pointer transition-colors"
+                              >
+                                <Trash2 size={13} />
+                                <span>삭제</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {formData.imageUrl ? (
+                          <div className="w-full aspect-video rounded-xl overflow-hidden border border-outline-variant bg-surface-container-lowest">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={formData.imageUrl}
+                              alt="첨부된 문제 이미지"
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                        ) : (
+                          <div className="w-full py-5 rounded-xl border border-dashed border-outline-variant bg-surface-container-lowest/70 flex flex-col items-center justify-center text-center px-4 gap-1">
+                            <ImageIcon size={18} className="text-on-surface-variant/60" />
+                            <span className="text-xs text-on-surface-variant">
+                              도표·회로도·ERD·화면 캡처 이미지를 16:9 비율로 맞춰 업로드할 수 있습니다.
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* 객관식 보기 섹션 */}
@@ -799,52 +958,96 @@ export function QuestionFormModal({
                     />
                   </div>
 
-                  {/* 수정 내역 및 수정 이유 (수정 모드 전용, 응시자 1회 안내용) */}
+                  {/* 수정 내역 및 수정 이유 (수정 모드 전용 · 접기/펼치기 가능, 응시자 1회 안내용) */}
                   {editMode && (
-                    <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3.5 space-y-3">
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
-                          <FileEdit size={15} />
-                          <span className="text-xs sm:text-sm font-bold">
+                    <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            showRevisionCard: !prev.showRevisionCard,
+                          }))
+                        }
+                        className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-amber-500/10 transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                          <FileEdit size={15} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                          <span className="text-xs sm:text-sm font-bold text-amber-600 dark:text-amber-400 truncate">
                             문항 수정 내용 & 수정 이유 (선택 · 입력 시 응시자 1회 안내)
                           </span>
+                          {(formData.revisionSummary.trim() ||
+                            formData.revisionReason.trim() ||
+                            formData.publishToCommunity) && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[10px] font-bold shrink-0">
+                              작성 중
+                            </span>
+                          )}
+                          {formData.existingRevision?.summary && (
+                            <span className="text-[11px] text-on-surface-variant truncate max-w-[220px]">
+                              (최근: {formData.existingRevision.summary})
+                            </span>
+                          )}
                         </div>
-                        {formData.existingRevision?.summary && (
-                          <span className="text-[11px] text-on-surface-variant">
-                            최근 수정: {formData.existingRevision.summary}
-                          </span>
-                        )}
-                      </div>
+                        <div className="flex items-center gap-1 text-[11px] text-on-surface-variant shrink-0">
+                          <span>{formData.showRevisionCard ? "접기" : "열기"}</span>
+                          {formData.showRevisionCard ? (
+                            <ChevronDown size={15} />
+                          ) : (
+                            <ChevronRight size={15} />
+                          )}
+                        </div>
+                      </button>
 
-                      <div className="space-y-2.5">
-                        <div>
-                          <label className="block text-[11px] font-semibold mb-1 text-on-surface-variant">
-                            수정 내용 (무엇을 수정했나요?)
-                          </label>
-                          <input
-                            type="text"
-                            name="revisionSummary"
-                            value={formData.revisionSummary}
-                            onChange={handleChange}
-                            placeholder="예: 보기 2번 오탈자 수정 및 정답 정정"
-                            className="w-full bg-surface-container-lowest border border-outline-variant rounded-lg px-3 py-2 text-xs sm:text-sm focus:border-primary focus:outline-none text-on-surface placeholder:text-on-surface-variant/50 transition-colors"
-                          />
-                        </div>
+                      {formData.showRevisionCard && (
+                        <div className="px-4 pb-4 pt-2 border-t border-amber-500/20 space-y-2.5">
+                          <div>
+                            <label className="block text-[11px] font-semibold mb-1 text-on-surface-variant">
+                              수정 내용 (무엇을 수정했나요?)
+                            </label>
+                            <input
+                              type="text"
+                              name="revisionSummary"
+                              value={formData.revisionSummary}
+                              onChange={handleChange}
+                              placeholder="예: 보기 2번 오탈자 수정 및 정답 정정"
+                              className="w-full bg-surface-container-lowest border border-outline-variant rounded-lg px-3 py-2 text-xs sm:text-sm focus:border-primary focus:outline-none text-on-surface placeholder:text-on-surface-variant/50 transition-colors"
+                            />
+                          </div>
 
-                        <div>
-                          <label className="block text-[11px] font-semibold mb-1 text-on-surface-variant">
-                            수정 이유 (왜 수정했나요?)
+                          <div>
+                            <label className="block text-[11px] font-semibold mb-1 text-on-surface-variant">
+                              수정 이유 (왜 수정했나요?)
+                            </label>
+                            <textarea
+                              name="revisionReason"
+                              value={formData.revisionReason}
+                              onChange={handleChange}
+                              rows={2}
+                              placeholder="예: 기존 보기에 모호한 표현이 있어 실제 기출문제 기준으로 명확하게 수정했습니다."
+                              className="w-full bg-surface-container-lowest border border-outline-variant rounded-lg p-2.5 text-xs sm:text-sm focus:border-primary focus:outline-none text-on-surface placeholder:text-on-surface-variant/50 transition-colors leading-relaxed"
+                            />
+                          </div>
+
+                          <label className="flex items-center gap-2 pt-1 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={formData.publishToCommunity}
+                              onChange={(e) =>
+                                setFormData((prev) => ({
+                                  ...prev,
+                                  publishToCommunity: e.target.checked,
+                                }))
+                              }
+                              className="accent-primary w-4 h-4 cursor-pointer"
+                            />
+                            <Megaphone size={14} className="text-primary shrink-0" />
+                            <span className="text-xs font-semibold text-on-surface">
+                              커뮤니티 [공지] 게시판에도 이 문항 수정 내역 올리기 (누구나 다시 열람 가능)
+                            </span>
                           </label>
-                          <textarea
-                            name="revisionReason"
-                            value={formData.revisionReason}
-                            onChange={handleChange}
-                            rows={2}
-                            placeholder="예: 기존 보기에 모호한 표현이 있어 실제 기출문제 기준으로 명확하게 수정했습니다."
-                            className="w-full bg-surface-container-lowest border border-outline-variant rounded-lg p-2.5 text-xs sm:text-sm focus:border-primary focus:outline-none text-on-surface placeholder:text-on-surface-variant/50 transition-colors leading-relaxed"
-                          />
                         </div>
-                      </div>
+                      )}
                     </div>
                   )}
 
@@ -910,6 +1113,19 @@ export function QuestionFormModal({
           )}
         </div>
       </div>
+
+      {/* 고정 비율 16:9 이미지 크롭 & Cloudinary 업로드 모달 */}
+      <ImageCropUploadModal
+        isOpen={isCropModalOpen}
+        file={cropTargetFile}
+        onClose={() => {
+          setIsCropModalOpen(false);
+          setCropTargetFile(null);
+        }}
+        onUploaded={(url) => {
+          setFormData((prev) => ({ ...prev, imageUrl: url }));
+        }}
+      />
     </div>
   );
 }

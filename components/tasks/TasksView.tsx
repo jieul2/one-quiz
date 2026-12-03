@@ -18,6 +18,7 @@ import {
   FolderPlus,
 } from "lucide-react";
 import { toast } from "@/lib/toast";
+import { alertModal } from "@/lib/alert";
 import { SaveStatusIndicator, SaveStatus } from "@/components/common/SaveStatusIndicator";
 
 export interface TaskItem {
@@ -27,6 +28,7 @@ export interface TaskItem {
   memo?: string;
   dueDate: string | null; // null이면 "기한 없음"
   completed: boolean;
+  completedAt?: string | null;
   createdAt: string;
 }
 
@@ -149,13 +151,20 @@ export function TasksView() {
         if (tasksRes.ok && !ignore) {
           const data = await tasksRes.json();
           if (Array.isArray(data)) {
-            const mapped: TaskItem[] = data.map((t: { _id?: string; id?: string; categoryId?: string; title: string; memo?: string; dueDate?: string | null; completed?: boolean; createdAt?: string }) => ({
+            const mapped: TaskItem[] = data.map((t: { _id?: string; id?: string; categoryId?: string; title: string; memo?: string; dueDate?: string | null; completed?: boolean; completedAt?: string | null; updatedAt?: string; createdAt?: string }) => ({
               id: t._id || t.id || `task-${Date.now()}`,
               categoryId: t.categoryId || "cat-today",
               title: t.title,
               memo: t.memo || "",
               dueDate: t.dueDate || null,
               completed: !!t.completed,
+              completedAt: t.completed
+                ? t.completedAt
+                  ? String(t.completedAt)
+                  : t.updatedAt
+                    ? String(t.updatedAt)
+                    : null
+                : null,
               createdAt: t.createdAt ? String(t.createdAt).slice(0, 10) : "2026-11-04",
             }));
             setTasks(mapped);
@@ -263,7 +272,15 @@ export function TasksView() {
 
   // 태스크 완료 체크박스 토글
   const handleToggleTask = (taskId: string) => {
-    const updated = tasks.map((t) => (t.id === taskId ? { ...t, completed: !t.completed } : t));
+    const updated = tasks.map((t) => {
+      if (t.id !== taskId) return t;
+      const nextCompleted = !t.completed;
+      return {
+        ...t,
+        completed: nextCompleted,
+        completedAt: nextCompleted ? new Date().toISOString() : null,
+      };
+    });
     persistTasks(updated);
   };
 
@@ -407,6 +424,7 @@ export function TasksView() {
       ...taskToMove,
       categoryId: nextCategoryId,
       completed: nextCompleted,
+      completedAt: nextCompleted ? taskToMove.completedAt || new Date().toISOString() : null,
     };
 
     if (targetIdx !== null && targetIdx >= 0) {
@@ -428,9 +446,38 @@ export function TasksView() {
     });
   }, [tasks, searchQuery]);
 
-  // 완료된 태스크 수
+  // 완료된 태스크 수 (전체 보관 + 오늘/이전 구분)
   const doneTasks = useMemo(() => filteredTasks.filter((t) => t.completed), [filteredTasks]);
   const doneCount = tasks.filter((t) => t.completed).length;
+
+  const isCompletedTodayLocal = (completedAt?: string | null) => {
+    if (!completedAt) return false;
+    const d = new Date(completedAt);
+    if (Number.isNaN(d.getTime())) return false;
+    const now = new Date();
+    return (
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate()
+    );
+  };
+
+  const olderDoneCount = useMemo(
+    () => tasks.filter((t) => t.completed && !isCompletedTodayLocal(t.completedAt)).length,
+    [tasks],
+  );
+
+  const handleClearOlderCompleted = async () => {
+    if (olderDoneCount === 0) return;
+    const ok = await alertModal.confirm(
+      `하루 이상 지난 완료 항목 ${olderDoneCount}건을 정리하시겠습니까?\n(오늘 완료한 항목은 유지됩니다.)`,
+      "이전 완료 기록 정리",
+    );
+    if (!ok) return;
+    const remaining = tasks.filter((t) => !(t.completed && !isCompletedTodayLocal(t.completedAt)));
+    persistTasks(remaining);
+    toast.success("하루 이상 지난 완료 항목을 정리했습니다.");
+  };
 
   // 현재 드래그 중인 태스크 객체
   const draggingTask = useMemo(() => {
@@ -677,13 +724,23 @@ export function TasksView() {
               }`}
             >
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
-                    <h2 className="text-sm font-semibold text-on-surface">완료</h2>
+                    <h2 className="text-sm font-semibold text-on-surface">완료 보관함</h2>
                     <span className="px-2 py-0.5 rounded text-[11px] font-mono font-medium bg-surface-container text-on-surface-variant">
                       {doneTasks.length}
                     </span>
                   </div>
+                  {olderDoneCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearOlderCompleted}
+                      className="text-[11px] font-medium text-on-surface-variant hover:text-error px-2 py-0.5 rounded bg-surface-container hover:bg-error/10 transition-colors cursor-pointer"
+                      title="하루 이상 지난 완료 기록만 선택적으로 비웁니다"
+                    >
+                      이전 기록 비우기 ({olderDoneCount})
+                    </button>
+                  )}
                 </div>
 
                 <div className="space-y-2 max-h-[520px] overflow-y-auto pr-0.5">

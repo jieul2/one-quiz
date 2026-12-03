@@ -69,10 +69,19 @@ interface StoredTaskItem {
   categoryId?: string;
   dueDate?: string | null;
   completed?: boolean;
+  completedAt?: string | null;
+  updatedAt?: string | null;
   title?: string;
   text?: string;
   memo?: string;
   createdAt?: string;
+}
+
+interface DashboardTaskItem {
+  id: string;
+  text: string;
+  done: boolean;
+  completedAt?: string | null;
 }
 
 export function DashboardView() {
@@ -150,7 +159,7 @@ export function DashboardView() {
   }, []);
 
   // 4. 할 일 상태 (SSR 하이드레이션 일관성 유지)
-  const [tasks, setTasks] = useState<{ id: string; text: string; done: boolean }[]>([]);
+  const [tasks, setTasks] = useState<DashboardTaskItem[]>([]);
   const [newTaskInput, setNewTaskInput] = useState("");
 
   // 계정별 할일 독립 격리 저장소 키
@@ -158,7 +167,7 @@ export function DashboardView() {
   const tasksStorageKey = userEmail ? `onequiz_tasks_items_${userEmail}` : "onequiz_tasks_items_guest";
   const dashTasksStorageKey = userEmail ? `onequiz_dashboard_tasks_${userEmail}` : "onequiz_dashboard_tasks_guest";
 
-  const persistTasks = useCallback((newTasks: { id: string; text: string; done: boolean }[]) => {
+  const persistTasks = useCallback((newTasks: DashboardTaskItem[]) => {
     // 중복 ID 방어 제거
     const uniqueTasks = Array.from(
       new Map(newTasks.map((t) => [t.id, t])).values()
@@ -176,7 +185,7 @@ export function DashboardView() {
           (at) => at.categoryId && at.categoryId !== "cat-today"
         );
 
-        // uniqueTasks를 StoredTaskItem으로 정규화
+        // uniqueTasks를 StoredTaskItem으로 정규화 (완료 일시 보존)
         const todayStoredItems: StoredTaskItem[] = uniqueTasks.map((nt) => {
           const existing = allTasks.find((at) => at.id === nt.id);
           return {
@@ -186,6 +195,7 @@ export function DashboardView() {
             memo: existing?.memo || "",
             dueDate: existing?.dueDate || null,
             completed: nt.done,
+            completedAt: nt.done ? nt.completedAt || existing?.completedAt || new Date().toISOString() : null,
             createdAt: existing?.createdAt || new Date().toISOString().slice(0, 10),
           };
         });
@@ -206,12 +216,15 @@ export function DashboardView() {
           try {
             const parsed = JSON.parse(savedTasks);
             if (Array.isArray(parsed)) {
-              const todayItems = parsed
+              const todayItems: DashboardTaskItem[] = parsed
                 .filter((t: StoredTaskItem) => t.categoryId === "cat-today" || !t.categoryId)
                 .map((t: StoredTaskItem) => ({
                   id: t.id,
                   text: t.title || t.text || "",
                   done: !!t.completed,
+                  completedAt: t.completed
+                    ? t.completedAt || t.updatedAt || null
+                    : null,
                 }));
               const unique = Array.from(
                 new Map(todayItems.map((t) => [t.id, t])).values()
@@ -242,12 +255,13 @@ export function DashboardView() {
           try {
             const parsed = JSON.parse(savedTasks);
             if (Array.isArray(parsed) && !ignore) {
-              const todayItems = parsed
+              const todayItems: DashboardTaskItem[] = parsed
                 .filter((t: StoredTaskItem) => t.categoryId === "cat-today" || !t.categoryId)
                 .map((t: StoredTaskItem) => ({
                   id: t.id,
                   text: t.title || t.text || "",
                   done: !!t.completed,
+                  completedAt: t.completed ? t.completedAt || t.updatedAt || null : null,
                 }));
               const unique = Array.from(
                 new Map(todayItems.map((t) => [t.id, t])).values()
@@ -262,7 +276,7 @@ export function DashboardView() {
               const parsed = JSON.parse(savedDash);
               if (Array.isArray(parsed) && !ignore) {
                 const unique = Array.from(
-                  new Map(parsed.map((t: { id: string; text: string; done: boolean }) => [t.id, t])).values()
+                  new Map((parsed as DashboardTaskItem[]).map((t) => [t.id, t])).values()
                 );
                 setTasks(unique);
               }
@@ -281,16 +295,26 @@ export function DashboardView() {
           if (Array.isArray(data)) {
             const now = new Date();
             const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-            const todayItems = data
+            const todayItems: DashboardTaskItem[] = data
               .filter(
                 (t: Record<string, unknown>) =>
                   t.categoryId === "cat-today" || t.dueDate === todayStr || !t.categoryId
               )
-              .map((t: Record<string, unknown>) => ({
-                id: String(t._id || t.id),
-                text: String(t.title || ""),
-                done: Boolean(t.completed),
-              }));
+              .map((t: Record<string, unknown>) => {
+                const done = Boolean(t.completed);
+                return {
+                  id: String(t._id || t.id),
+                  text: String(t.title || ""),
+                  done,
+                  completedAt: done
+                    ? t.completedAt
+                      ? String(t.completedAt)
+                      : t.updatedAt
+                        ? String(t.updatedAt)
+                        : null
+                    : null,
+                };
+              });
             const unique = Array.from(
               new Map(todayItems.map((t) => [t.id, t])).values()
             );
@@ -371,8 +395,11 @@ export function DashboardView() {
     const target = tasks.find((t) => t.id === id);
     if (!target) return;
     const nextDone = !target.done;
+    const nextCompletedAt = nextDone ? new Date().toISOString() : null;
 
-    const updated = tasks.map((t) => (t.id === id ? { ...t, done: nextDone } : t));
+    const updated = tasks.map((t) =>
+      t.id === id ? { ...t, done: nextDone, completedAt: nextCompletedAt } : t
+    );
     persistTasks(updated);
 
     // 🌟 DB 상태 즉시 업데이트 (/api/tasks PUT)
@@ -383,6 +410,7 @@ export function DashboardView() {
         body: JSON.stringify({
           id,
           completed: nextDone,
+          completedAt: nextCompletedAt,
         }),
       });
     } catch {}
@@ -475,10 +503,21 @@ export function DashboardView() {
       .sort((a, b) => a.startDate.localeCompare(b.startDate));
   }, [calendarEvents, todayKey]);
 
+  // 대시보드 '오늘 할일' 필터링: 미완료 항목 전부 + 오늘(로컬 날짜 기준) 완료된 항목만 표시 (어제 이전 완료는 /tasks 보관함에만 유지)
+  const visibleDashboardTasks = useMemo(() => {
+    return tasks.filter((t) => {
+      if (!t.done) return true;
+      if (!t.completedAt) return false;
+      return getLocalDateKey(t.completedAt) === todayKey;
+    });
+  }, [tasks, todayKey]);
+
+  const archivedDoneCount = tasks.length - visibleDashboardTasks.length;
+
   // 상단 요약 카운트
   const todayEventCount = todayEvents.length;
-  const taskCount = tasks.length;
-  const completedCount = tasks.filter((t) => t.done).length;
+  const taskCount = visibleDashboardTasks.length;
+  const completedCount = visibleDashboardTasks.filter((t) => t.done).length;
   const completionRate = taskCount > 0 ? Math.round((completedCount / taskCount) * 100) : 0;
 
   // 표시할 위젯 목록
@@ -787,7 +826,8 @@ export function DashboardView() {
                     )}
                     {widget.id === "today_tasks" && (
                       <TodayTasksWidget
-                        tasks={tasks}
+                        tasks={visibleDashboardTasks}
+                        archivedDoneCount={archivedDoneCount}
                         newTaskInput={newTaskInput}
                         setNewTaskInput={setNewTaskInput}
                         onAddTask={handleAddTask}
@@ -1361,15 +1401,17 @@ function UpcomingScheduleWidget({ events }: { events: CalendarEvent[] }) {
   );
 }
 
-// 4. 오늘 할일 위젯 (카드 전체 공간 100% 활용)
+// 4. 오늘 할일 위젯 (카드 전체 공간 100% 활용, 어제 이전 완료 항목 자동 정리)
 function TodayTasksWidget({
   tasks,
+  archivedDoneCount,
   newTaskInput,
   setNewTaskInput,
   onAddTask,
   onToggleTask,
 }: {
-  tasks: { id: string; text: string; done: boolean }[];
+  tasks: DashboardTaskItem[];
+  archivedDoneCount: number;
   newTaskInput: string;
   setNewTaskInput: (v: string) => void;
   onAddTask: (e: React.FormEvent) => void;
@@ -1379,30 +1421,48 @@ function TodayTasksWidget({
     <div className="flex flex-col justify-between h-full space-y-2">
       <CustomScrollArea className="flex-1 min-h-0" viewportClassName="space-y-1.5 pr-1.5">
         {tasks.length === 0 ? (
-          <div className="h-full flex items-center justify-center ui-empty-state py-8">
-            오늘 할일이 없습니다.
+          <div className="h-full flex flex-col items-center justify-center ui-empty-state py-8 gap-1">
+            <span>오늘 남은 할일이 없습니다.</span>
+            {archivedDoneCount > 0 && (
+              <Link
+                href="/tasks"
+                className="text-[11px] text-primary hover:underline font-medium"
+              >
+                어제 이전 완료 {archivedDoneCount}건 전체 보기 →
+              </Link>
+            )}
           </div>
         ) : (
-          tasks.map((task) => (
-            <div
-              key={task.id}
-              onClick={() => onToggleTask(task.id)}
-              className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-surface-container-low cursor-pointer text-xs sm:text-sm transition-colors"
-            >
-              {task.done ? (
-                <CheckSquare size={15} className="text-primary shrink-0" />
-              ) : (
-                <Square size={15} className="text-on-surface-variant shrink-0" />
-              )}
-              <span
-                className={`truncate ${
-                  task.done ? "line-through text-on-surface-variant/50" : "text-on-surface font-medium"
-                }`}
+          <>
+            {tasks.map((task) => (
+              <div
+                key={task.id}
+                onClick={() => onToggleTask(task.id)}
+                className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-surface-container-low cursor-pointer text-xs sm:text-sm transition-colors"
               >
-                {task.text}
-              </span>
-            </div>
-          ))
+                {task.done ? (
+                  <CheckSquare size={15} className="text-primary shrink-0" />
+                ) : (
+                  <Square size={15} className="text-on-surface-variant shrink-0" />
+                )}
+                <span
+                  className={`truncate ${
+                    task.done ? "line-through text-on-surface-variant/50" : "text-on-surface font-medium"
+                  }`}
+                >
+                  {task.text}
+                </span>
+              </div>
+            ))}
+            {archivedDoneCount > 0 && (
+              <div className="pt-1.5 px-1.5 flex items-center justify-between text-[11px] text-on-surface-variant border-t border-outline-variant/50">
+                <span>이전 완료 {archivedDoneCount}건 보관 중</span>
+                <Link href="/tasks" className="text-primary font-semibold hover:underline">
+                  기록 보기 →
+                </Link>
+              </div>
+            )}
+          </>
         )}
       </CustomScrollArea>
 

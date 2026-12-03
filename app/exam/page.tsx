@@ -15,6 +15,7 @@ import {
   ChevronRight,
   X,
   ListOrdered,
+  Maximize2,
   } from "lucide-react";
 import { ScrollArea } from "@/components/ui/ScrollArea";
 import { useTheme } from "next-themes";
@@ -135,9 +136,12 @@ function ExamContent() {
   const [isSidePanelOpen, setIsSidePanelOpen] = useState(true);
   // 화면이 줄어들었을 때(xl 미만) 문제번호 바로가기 팝업/바텀시트 상태
   const [isQuickNavModalOpen, setIsQuickNavModalOpen] = useState(false);
-  // 최근 수정된 문항 1회성 안내 모달 상태
+  // 최근 수정된 문항 1회성 안내 모달 상태 (계정별 DB 연동)
   const [revisionNoticeQuestions, setRevisionNoticeQuestions] = useState<QuestionType[]>([]);
   const [isRevisionNoticeOpen, setIsRevisionNoticeOpen] = useState(false);
+  const [dbSeenRevisionKeys, setDbSeenRevisionKeys] = useState<string[] | null>(null);
+  // 문제 이미지 확대 라이트박스 상태
+  const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
   const { theme } = useTheme();
   const mounted = useMounted();
   const mainScrollRef = useRef<HTMLDivElement>(null);
@@ -352,21 +356,54 @@ function ExamContent() {
     };
   }, [filterAndSelectQuestions, appliedCountMode, appliedUnsolved, appliedSequential, userEmail]);
 
-  // 1-2. 출제 문항 중 미확인 수정 내역이 있는 문항 1회성 안내 감지
+  // 1-2. 출제 문항 중 미확인 수정 내역이 있는 문항 계정별(DB + 로컬) 1회성 안내 감지
   const getRevisionStorageKey = useCallback(
     () => `onequiz_seen_question_revisions_${userEmail || "guest"}`,
     [userEmail],
   );
 
+  // 로그인 계정의 확인済み 수정 이력 DB 조회 (다른 PC/브라우저에서 접속해도 1회성 유지)
   useEffect(() => {
-    if (sessionStatus === "loading" || displayQuestions.length === 0 || isRevisionNoticeOpen) {
+    if (sessionStatus === "loading") return;
+    if (sessionStatus !== "authenticated" || !userEmail) {
+      const t = setTimeout(() => setDbSeenRevisionKeys([]), 0);
+      return () => clearTimeout(t);
+    }
+
+    let ignore = false;
+    fetch("/api/questions/revisions/seen", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : { seenKeys: [] }))
+      .then((data) => {
+        if (!ignore) {
+          setDbSeenRevisionKeys(Array.isArray(data?.seenKeys) ? data.seenKeys : []);
+        }
+      })
+      .catch(() => {
+        if (!ignore) setDbSeenRevisionKeys([]);
+      });
+
+    return () => {
+      ignore = true;
+    };
+  }, [sessionStatus, userEmail]);
+
+  useEffect(() => {
+    if (
+      sessionStatus === "loading" ||
+      dbSeenRevisionKeys === null ||
+      displayQuestions.length === 0 ||
+      isRevisionNoticeOpen
+    ) {
       return;
     }
     const timer = setTimeout(() => {
       try {
         const rawSeen = localStorage.getItem(getRevisionStorageKey());
         const parsedSeen = rawSeen ? JSON.parse(rawSeen) : [];
-        const seenSet = new Set<string>(Array.isArray(parsedSeen) ? parsedSeen : []);
+        const seenSet = new Set<string>([
+          ...(Array.isArray(parsedSeen) ? parsedSeen : []),
+          ...dbSeenRevisionKeys,
+        ]);
 
         const unseenRevised = displayQuestions.filter((q) => {
           if (!q.latestRevision) return false;
@@ -388,25 +425,39 @@ function ExamContent() {
     }, 0);
 
     return () => clearTimeout(timer);
-  }, [displayQuestions, sessionStatus, getRevisionStorageKey, isRevisionNoticeOpen]);
+  }, [displayQuestions, sessionStatus, dbSeenRevisionKeys, getRevisionStorageKey, isRevisionNoticeOpen]);
 
   const handleConfirmRevisionNotice = () => {
+    const newlyConfirmedKeys = revisionNoticeQuestions
+      .filter((q) => q.latestRevision?.updatedAt)
+      .map((q) => `${q._id}::${new Date(q.latestRevision!.updatedAt).toISOString()}`);
+
     try {
       const storageKey = getRevisionStorageKey();
       const rawSeen = localStorage.getItem(storageKey);
       const parsedSeen = rawSeen ? JSON.parse(rawSeen) : [];
-      const seenSet = new Set<string>(Array.isArray(parsedSeen) ? parsedSeen : []);
-
-      revisionNoticeQuestions.forEach((q) => {
-        if (q.latestRevision?.updatedAt) {
-          seenSet.add(`${q._id}::${new Date(q.latestRevision.updatedAt).toISOString()}`);
-        }
-      });
-
+      const seenSet = new Set<string>([
+        ...(Array.isArray(parsedSeen) ? parsedSeen : []),
+        ...newlyConfirmedKeys,
+      ]);
       localStorage.setItem(storageKey, JSON.stringify(Array.from(seenSet)));
     } catch {
       // ignore
     }
+
+    if (newlyConfirmedKeys.length > 0) {
+      setDbSeenRevisionKeys((prev) =>
+        Array.from(new Set([...(prev || []), ...newlyConfirmedKeys])),
+      );
+      if (sessionStatus === "authenticated" && userEmail) {
+        fetch("/api/questions/revisions/seen", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ keys: newlyConfirmedKeys }),
+        }).catch(() => {});
+      }
+    }
+
     setIsRevisionNoticeOpen(false);
     setRevisionNoticeQuestions([]);
   };
@@ -772,6 +823,27 @@ function ExamContent() {
                     {q.codeSnippet && (
                       <div className="bg-surface-container-low rounded-xl border border-outline-variant overflow-hidden mb-6 sm:mb-8 ml-0 sm:ml-10 shadow-inner p-4 prose dark:prose-invert max-w-none">
                         <MarkdownRenderer content={q.codeSnippet} currentTheme={theme} />
+                      </div>
+                    )}
+
+                    {q.imageUrl && (
+                      <div className="relative w-full aspect-video rounded-xl overflow-hidden border border-outline-variant bg-surface-container-low mb-6 sm:mb-8 shadow-xs group">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={q.imageUrl}
+                          alt={`${q.subject || "문항"} #${q.questionNumber || idx + 1} 첨부 이미지`}
+                          onClick={() => setZoomedImageUrl(q.imageUrl || null)}
+                          className="w-full h-full object-cover cursor-zoom-in transition-transform duration-300 group-hover:scale-[1.01]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setZoomedImageUrl(q.imageUrl || null)}
+                          className="absolute bottom-2.5 right-2.5 flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-black/65 hover:bg-black/80 text-white text-[11px] font-semibold backdrop-blur-xs opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer shadow-xs"
+                          title="이미지 크게 보기"
+                        >
+                          <Maximize2 size={12} />
+                          <span>원본 보기</span>
+                        </button>
                       </div>
                     )}
 
@@ -1167,6 +1239,34 @@ function ExamContent() {
         questions={revisionNoticeQuestions}
         onConfirm={handleConfirmRevisionNotice}
       />
+
+      {/* 🌟 문제 첨부 이미지 확대 라이트박스 */}
+      {zoomedImageUrl && (
+        <div
+          onClick={() => setZoomedImageUrl(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-xs p-4 animate-fade-in cursor-zoom-out"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-5xl w-full rounded-2xl overflow-hidden border border-white/15 bg-black shadow-2xl"
+          >
+            <button
+              type="button"
+              onClick={() => setZoomedImageUrl(null)}
+              className="absolute top-3 right-3 z-10 p-2 rounded-full bg-black/60 hover:bg-black/80 text-white cursor-pointer"
+              aria-label="닫기"
+            >
+              <X size={18} />
+            </button>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={zoomedImageUrl}
+              alt="문제 첨부 이미지 확대"
+              className="w-full max-h-[85vh] object-contain"
+            />
+          </div>
+        </div>
+      )}
 
       {/* 🌟 최상단으로 이동 플로팅 버튼 */}
       <button

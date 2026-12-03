@@ -48,6 +48,11 @@ async function handlePost(req: Request) {
       memo: item.memo || "",
       dueDate: item.dueDate || null,
       completed: !!item.completed,
+      completedAt: item.completed
+        ? item.completedAt
+          ? new Date(item.completedAt)
+          : new Date()
+        : null,
       order: typeof item.order === "number" ? item.order : idx,
     }));
     const created = await Task.insertMany(tasksToInsert);
@@ -55,13 +60,19 @@ async function handlePost(req: Request) {
   }
 
   // 단일 등록
+  const isCompleted = !!body.completed;
   const newTask = await Task.create({
     authorEmail: session.user.email,
     categoryId: body.categoryId || "cat-today",
     title: body.title,
     memo: body.memo || "",
     dueDate: body.dueDate || null,
-    completed: !!body.completed,
+    completed: isCompleted,
+    completedAt: isCompleted
+      ? body.completedAt
+        ? new Date(body.completedAt)
+        : new Date()
+      : null,
     order: typeof body.order === "number" ? body.order : 0,
   });
 
@@ -87,9 +98,18 @@ async function handlePut(req: Request) {
     return NextResponse.json({ success: false, error: "Task ID is required" }, { status: 400 });
   }
 
+  const normalizedUpdate: Record<string, unknown> = { ...updateFields };
+  if (typeof updateFields.completed === "boolean") {
+    normalizedUpdate.completedAt = updateFields.completed
+      ? updateFields.completedAt
+        ? new Date(updateFields.completedAt)
+        : new Date()
+      : null;
+  }
+
   const updated = await Task.findOneAndUpdate(
     { _id: taskId, authorEmail: session.user.email },
-    { ...updateFields },
+    normalizedUpdate,
     { returnDocument: "after" },
   );
 

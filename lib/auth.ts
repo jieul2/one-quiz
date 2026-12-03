@@ -30,6 +30,7 @@ const UserSchema = new mongoose.Schema({
   role: { type: String, default: "user" },
   provider: { type: String }, // 'google' | 'kakao'
   providerAccountId: { type: String, required: true, unique: true },
+  seenQuestionRevisions: { type: [String], default: [] },
   lastLoginAt: { type: Date, default: Date.now },
 });
 export const User = mongoose.models.User || mongoose.model("User", UserSchema);

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { authOptions, User } from "@/lib/auth";
 import dbConnect from "@/lib/mongodb";
 import CommunityPost from "@/models/CommunityPost";
 
@@ -65,6 +65,22 @@ export async function POST(req: Request) {
       session.user.name || (session.user.email ? session.user.email.split("@")[0] : "학습자");
 
     await dbConnect();
+
+    if (category === "공지") {
+      let isAdmin = session.user.role === "admin";
+      if (!isAdmin) {
+        const dbUser = (await User.findOne({ email: authorEmail })
+          .select("role")
+          .lean()) as { role?: string } | null;
+        isAdmin = dbUser?.role === "admin";
+      }
+      if (!isAdmin) {
+        return NextResponse.json(
+          { error: "공지 카테고리는 관리자만 작성할 수 있습니다." },
+          { status: 403 }
+        );
+      }
+    }
 
     const newPost = await CommunityPost.create({
       authorEmail,

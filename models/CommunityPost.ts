@@ -11,7 +11,7 @@ export interface IComment {
 export interface ICommunityPost extends Document {
   authorEmail: string;
   authorName: string;
-  category: "자유" | "질문답변" | "정보공유" | "일상·라이프" | "프로젝트" | "스터디모집" | "시험후기";
+  category: "공지" | "자유" | "질문답변" | "정보공유" | "일상·라이프" | "프로젝트" | "스터디모집" | "시험후기";
   title: string;
   content: string;
   tags: string[];
@@ -29,7 +29,7 @@ const CommunityPostSchema: Schema = new Schema(
     authorName: { type: String, default: "학습자" },
     category: {
       type: String,
-      enum: ["자유", "질문답변", "정보공유", "일상·라이프", "프로젝트", "스터디모집", "시험후기"],
+      enum: ["공지", "자유", "질문답변", "정보공유", "일상·라이프", "프로젝트", "스터디모집", "시험후기"],
       default: "자유",
       index: true,
     },

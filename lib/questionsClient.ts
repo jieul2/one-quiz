@@ -18,6 +18,7 @@ export interface QuestionItem {
   questionType?: "multiple-choice" | "short-answer";
   title: string;
   codeSnippet?: string;
+  imageUrl?: string;
   options?: string[];
   correctAnswer: string[] | string;
   explanation?: string;

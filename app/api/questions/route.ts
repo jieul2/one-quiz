@@ -5,6 +5,7 @@ import dbConnect from '@/lib/mongodb';
 import Question from '@/models/Question';
 import QuestionAttempt from '@/models/QuestionAttempt';
 import LearningLog from '@/models/LearningLog';
+import CommunityPost from '@/models/CommunityPost';
 import { withAudit } from '@/lib/withAudit';
 
 function formatDate(d: Date): string {
@@ -324,8 +325,8 @@ async function handlePut(req: Request) {
     );
   }
 
-  // 4-2. 단일 문제 수정 (개별 풀이 기록 초기화 및 수정 내역/사유 기록 포함)
-  const { _id, revisionSummary, revisionReason, ...updateData } = body;
+  // 4-2. 단일 문제 수정 (개별 풀이 기록 초기화 및 수정 내역/사유 기록 + 커뮤니티 공지 연동)
+  const { _id, revisionSummary, revisionReason, publishToCommunity, ...updateData } = body;
   if (!_id) return NextResponse.json({ success: false, error: 'Question ID is required' }, { status: 400 });
 
   if (Array.isArray(updateData.history) && updateData.history.length === 0) {
@@ -334,10 +335,16 @@ async function handlePut(req: Request) {
 
   const trimmedSummary = typeof revisionSummary === "string" ? revisionSummary.trim() : "";
   const trimmedReason = typeof revisionReason === "string" ? revisionReason.trim() : "";
+  const shouldPublishNotice = Boolean(publishToCommunity);
 
   let updatedQuestion;
+  let communityPostCreated = false;
+  const session =
+    trimmedSummary || trimmedReason || shouldPublishNotice
+      ? await getServerSession(authOptions)
+      : null;
+
   if (trimmedSummary || trimmedReason) {
-    const session = await getServerSession(authOptions);
     const revisionEntry = {
       summary: trimmedSummary || "문항 내용 수정",
       reason: trimmedReason || "문항 정확성 및 가독성 개선",
@@ -357,7 +364,41 @@ async function handlePut(req: Request) {
     updatedQuestion = await Question.findByIdAndUpdate(_id, { $set: updateData }, { returnDocument: 'after' });
   }
 
-  return NextResponse.json({ success: true, data: updatedQuestion }, { status: 200 });
+  if (updatedQuestion && shouldPublishNotice) {
+    const subj = updatedQuestion.subject || "공통 과목";
+    const exam = updatedQuestion.examType || "기출";
+    const num = updatedQuestion.questionNumber ? `#${updatedQuestion.questionNumber}번` : "";
+    const noticeSummary = trimmedSummary || "문항 지문·보기·해설 내용 수정";
+    const noticeReason = trimmedReason || "문항 정확성 및 학습 품질 개선을 위해 정정되었습니다.";
+    const formattedTime = new Date().toLocaleString("ko-KR", { timeZone: "Asia/Seoul" });
+
+    await CommunityPost.create({
+      authorEmail: session?.user?.email || "admin@one-quiz.com",
+      authorName: session?.user?.name || "관리자",
+      category: "공지",
+      title: `[문항 수정 공지] ${subj} ${exam} ${num}`.replace(/\s+/g, " ").trim(),
+      content: [
+        `■ 대상 문항: ${subj} · ${exam} ${num}`.trim(),
+        `■ 수정 일시: ${formattedTime}`,
+        "",
+        `[수정 내용]`,
+        noticeSummary,
+        "",
+        `[수정 이유]`,
+        noticeReason,
+      ].join("\n"),
+      tags: ["문항수정", "공지", subj].filter(Boolean),
+      views: 0,
+      likes: [],
+      comments: [],
+    });
+    communityPostCreated = true;
+  }
+
+  return NextResponse.json(
+    { success: true, data: updatedQuestion, communityPostCreated },
+    { status: 200 },
+  );
 }
 
 // 5. 사용자 문제 풀이 기록(정답/오답) 추가

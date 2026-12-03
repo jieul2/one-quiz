@@ -15,6 +15,7 @@ export interface IQuestion extends Document {
   questionType: "multiple-choice" | "short-answer";
   title: string;
   codeSnippet?: string;
+  imageUrl?: string;
   options?: string[]; // 객관식 보기 배열 (기본 4개, 최소 2개 이상)
   correctAnswer: string[]; // 주관식/객관식 복수 정답 대응 배열
   explanation?: string;
@@ -42,6 +43,7 @@ const QuestionSchema: Schema = new Schema({
   },
   title: { type: String, required: true },
   codeSnippet: { type: String },
+  imageUrl: { type: String },
   options: {
     type: [String],
     default: ["", "", "", ""],
