@@ -32,7 +32,10 @@ import {
 } from "lucide-react";
 import { SaveStatusIndicator, SaveStatus } from "@/components/common/SaveStatusIndicator";
 import { CollaborationShareModal } from "@/components/collaboration/CollaborationShareModal";
+import { ContextMenu, type ContextMenuHeader, type ContextMenuSection } from "@/components/common/ContextMenu";
+import { useContextMenu } from "@/lib/hooks/useContextMenu";
 import { toast } from "@/lib/toast";
+import { alertModal } from "@/lib/alert";
 
 interface CanvasItemData {
   _id: string;
@@ -163,20 +166,12 @@ export function CanvasView() {
   const [draggingItemId, setDraggingItemId] = useState<string | null>(null);
   const dragOffsetRef = useRef({ x: 0, y: 0 });
 
-  // 🌟 우클릭 컨텍스트 메뉴 상태
-  const [contextMenu, setContextMenu] = useState<{
-    visible: boolean;
-    x: number;
-    y: number;
-    type: "canvas" | "item";
-    targetItem?: CanvasItemData;
-  } | null>(null);
-
-  useEffect(() => {
-    const handleClickOutside = () => setContextMenu(null);
-    window.addEventListener("click", handleClickOutside);
-    return () => window.removeEventListener("click", handleClickOutside);
-  }, []);
+  // 🌟 우클릭 컨텍스트 메뉴 상태 (전역 ContextMenu 모듈 통합)
+  const {
+    menuState: canvasMenuState,
+    openContextMenu,
+    closeContextMenu,
+  } = useContextMenu<{ type: "canvas" | "item"; targetItem?: CanvasItemData }>();
 
   const markSaved = useCallback(() => {
     const now = new Date();
@@ -626,7 +621,11 @@ export function CanvasView() {
 
   // 캔버스 초기화
   const handleClearBoard = async () => {
-    if (!confirm("캔버스의 모든 포스트잇과 회의 카드를 비우시겠습니까?")) return;
+    const ok = await alertModal.confirm(
+      "캔버스의 모든 포스트잇과 회의 카드를 비우시겠습니까?",
+      "캔버스 초기화",
+    );
+    if (!ok) return;
     setItems([]);
     setSaveStatus("saving");
     try {
@@ -773,21 +772,177 @@ export function CanvasView() {
 
   // 🌟 우클릭 컨텍스트 메뉴 트리거
   const handleContextMenu = (e: React.MouseEvent, targetItem?: CanvasItemData) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (!canvasRef.current) return;
-    const rect = canvasRef.current.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-
-    setContextMenu({
-      visible: true,
-      x,
-      y,
+    openContextMenu(e, {
       type: targetItem ? "item" : "canvas",
       targetItem,
     });
   };
+
+  const getCanvasContextMenuView = (): {
+    header?: ContextMenuHeader;
+    sections: ContextMenuSection[];
+  } => {
+    if (!canvasMenuState) return { sections: [] };
+    const { type, targetItem } = canvasMenuState.data;
+    const swatchHexMap: Record<string, string> = {
+      yellow: "#fcd34d",
+      pink: "#f9a8d4",
+      green: "#6ee7b7",
+      blue: "#7dd3fc",
+      purple: "#d8b4fe",
+    };
+
+    if (type === "item" && targetItem) {
+      const isMeeting = targetItem.type === "meeting_card";
+      const statusLabel =
+        targetItem.meetingStatus === "done"
+          ? "완료"
+          : targetItem.meetingStatus === "in_progress"
+          ? "진행중"
+          : "회의 안건";
+
+      return {
+        header: {
+          title: `${targetItem.authorName || "참여자"}의 ${isMeeting ? "회의 안건" : "포스트잇"}`,
+          subtitle: targetItem.content?.trim() || "내용 없음",
+          badge: isMeeting ? statusLabel : `투표 ${targetItem.votes || 0}`,
+          dotColor: swatchHexMap[targetItem.color] || "#fcd34d",
+        },
+        sections: [
+          ...(isMeeting
+            ? [
+                {
+                  id: "meeting-status-section",
+                  items: [
+                    {
+                      type: "pills" as const,
+                      id: "meeting-status-pills",
+                      label: "안건 진행 상태",
+                      activeId: targetItem.meetingStatus || "todo",
+                      options: [
+                        { id: "todo", label: "회의 안건" },
+                        { id: "in_progress", label: "진행중" },
+                        { id: "done", label: "완료" },
+                      ].map((opt) => ({
+                        id: opt.id,
+                        label: opt.label,
+                        onSelect: () => {
+                          const nextStatus = opt.id as "todo" | "in_progress" | "done";
+                          setItems((prev) =>
+                            prev.map((it) =>
+                              it._id === targetItem._id
+                                ? { ...it, meetingStatus: nextStatus }
+                                : it,
+                            ),
+                          );
+                          fetch("/api/canvas", {
+                            method: "PUT",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              id: targetItem._id,
+                              meetingStatus: nextStatus,
+                            }),
+                          }).catch(() => {});
+                        },
+                      })),
+                    },
+                  ],
+                },
+              ]
+            : []),
+          {
+            id: "canvas-color-section",
+            items: [
+              {
+                type: "swatches",
+                id: "canvas-item-colors",
+                label: "배경 색상 변경",
+                activeId: targetItem.color,
+                options: COLOR_PRESETS.map((c) => ({
+                  id: c.id,
+                  label: c.name,
+                  color: swatchHexMap[c.id] || "#fcd34d",
+                  onSelect: () => handleChangeItemColor(targetItem._id, c.id),
+                })),
+              },
+            ],
+          },
+          {
+            id: "canvas-item-actions",
+            items: [
+              {
+                id: "duplicate-canvas-item",
+                label: "아이템 복제",
+                icon: <Copy size={14} className="text-primary" />,
+                onClick: () => handleDuplicateItem(targetItem),
+              },
+              {
+                id: "vote-canvas-item",
+                label: `투표 (+1 · 현재 ${targetItem.votes || 0})`,
+                icon: <ThumbsUp size={14} className="text-secondary" />,
+                onClick: () => handleVote(targetItem._id),
+              },
+              {
+                id: "delete-canvas-item",
+                label: "아이템 삭제",
+                icon: <Trash2 size={14} />,
+                variant: "danger",
+                onClick: () => handleDeleteItem(targetItem._id),
+              },
+            ],
+          },
+        ],
+      };
+    }
+
+    return {
+      header: {
+        title: "아이디어 캔버스",
+        badge: `${items.length}개 객체`,
+        subtitle: "원하는 위치에 포스트잇이나 회의 안건 카드를 추가하세요",
+      },
+      sections: [
+        {
+          id: "canvas-create-actions",
+          items: [
+            {
+              id: "new-sticky",
+              label: "새 포스트잇 메모 추가",
+              shortcut: "N",
+              icon: <Plus size={14} className="text-primary" />,
+              variant: "primary",
+              onClick: () => handleAddSticky(),
+            },
+            {
+              id: "new-meeting-card",
+              label: "새 회의 안건 카드 추가",
+              shortcut: "M",
+              icon: <CheckSquare size={14} className="text-secondary" />,
+              onClick: () => handleAddMeetingCard(),
+            },
+          ],
+        },
+        {
+          id: "canvas-layout-actions",
+          items: [
+            {
+              id: "auto-layout",
+              label: "스마트 자동 정렬",
+              icon: <LayoutGrid size={14} className="text-emerald-500" />,
+              onClick: () => handleAutoLayout(),
+            },
+            {
+              id: "reset-canvas-view",
+              label: "화면 초기화 (100%)",
+              icon: <RotateCcw size={14} />,
+              onClick: () => handleResetView(),
+            },
+          ],
+        },
+      ],
+    };
+  };
+  const canvasContextMenuView = getCanvasContextMenuView();
 
   // 캔버스 배경 드래그(화면 이동 / Pan) 시작
   const handleMouseDownCanvas = (e: React.MouseEvent) => {
@@ -1821,145 +1976,15 @@ export function CanvasView() {
           <span className="text-primary font-semibold">우클릭: 빠른 메뉴</span>
         </div>
 
-        {/* 🌟 우클릭 컨텍스트 메뉴 (Context Menu Popup) */}
-        {contextMenu && (
-          <div
-            style={{ left: contextMenu.x, top: contextMenu.y }}
-            className="absolute z-50 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-2xl p-1.5 min-w-[170px] animate-in fade-in zoom-in-95 duration-100 text-xs font-medium text-on-surface"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {contextMenu.type === "item" && contextMenu.targetItem ? (
-              <div className="space-y-0.5">
-                <div className="px-2.5 py-1 text-[11px] font-bold text-on-surface-variant border-b border-outline-variant/50 flex items-center justify-between">
-                  <span>{contextMenu.targetItem.authorName}의 아이템</span>
-                  <span className="text-[10px] font-mono opacity-70">
-                    {contextMenu.targetItem.type === "meeting_card" ? "회의안건" : "포스트잇"}
-                  </span>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleDuplicateItem(contextMenu.targetItem!);
-                    setContextMenu(null);
-                  }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-surface-container text-left cursor-pointer"
-                >
-                  <Copy size={13} className="text-primary" />
-                  <span>아이템 복제</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleVote(contextMenu.targetItem!._id);
-                    setContextMenu(null);
-                  }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-surface-container text-left cursor-pointer"
-                >
-                  <ThumbsUp size={13} className="text-secondary" />
-                  <span>투표 (+1)</span>
-                </button>
-
-                <div className="pt-1 border-t border-outline-variant/50">
-                  <span className="px-2.5 py-1 text-[10px] text-on-surface-variant block font-semibold">
-                    색상 변경
-                  </span>
-                  <div className="flex items-center gap-1.5 px-2 py-1">
-                    {COLOR_PRESETS.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => {
-                          handleChangeItemColor(contextMenu.targetItem!._id, c.id);
-                          setContextMenu(null);
-                        }}
-                        className={`w-4 h-4 rounded-full transition-transform cursor-pointer shadow-xs ${
-                          c.id === "yellow"
-                            ? "bg-amber-300"
-                            : c.id === "pink"
-                            ? "bg-pink-300"
-                            : c.id === "green"
-                            ? "bg-emerald-300"
-                            : c.id === "blue"
-                            ? "bg-sky-300"
-                            : "bg-purple-300"
-                        } hover:scale-125`}
-                        title={c.name}
-                      />
-                    ))}
-                  </div>
-                </div>
-
-                <div className="h-px bg-outline-variant/50 my-1" />
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleDeleteItem(contextMenu.targetItem!._id);
-                    setContextMenu(null);
-                  }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-error/15 text-error text-left cursor-pointer"
-                >
-                  <Trash2 size={13} />
-                  <span>아이템 삭제</span>
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-0.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleAddSticky();
-                    setContextMenu(null);
-                  }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-surface-container text-left cursor-pointer"
-                >
-                  <Plus size={13} className="text-primary" />
-                  <span>새 포스트잇 메모 (N)</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleAddMeetingCard();
-                    setContextMenu(null);
-                  }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-surface-container text-left cursor-pointer"
-                >
-                  <CheckSquare size={13} className="text-secondary" />
-                  <span>새 회의 안건 카드 (M)</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleAutoLayout();
-                    setContextMenu(null);
-                  }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-surface-container text-left cursor-pointer"
-                >
-                  <LayoutGrid size={13} className="text-emerald-500" />
-                  <span>스마트 자동 정렬</span>
-                </button>
-
-                <div className="h-px bg-outline-variant/50 my-1" />
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleResetView();
-                    setContextMenu(null);
-                  }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-surface-container text-left cursor-pointer"
-                >
-                  <RotateCcw size={13} />
-                  <span>화면 초기화 (100%)</span>
-                </button>
-              </div>
-            )}
-          </div>
-        )}
+        {/* 🌟 우클릭 컨텍스트 메뉴 (공통 Portal ContextMenu) */}
+        <ContextMenu
+          isOpen={Boolean(canvasMenuState)}
+          x={canvasMenuState?.x ?? 0}
+          y={canvasMenuState?.y ?? 0}
+          onClose={closeContextMenu}
+          header={canvasContextMenuView.header}
+          sections={canvasContextMenuView.sections}
+        />
       </div>
 
       {/* 회의실 개설 모달 */}

@@ -3,6 +3,7 @@
 import React, { useState, useEffect, Suspense } from "react";
 import { Sidebar, SidebarMode } from "./Sidebar";
 import { FeedbackModal } from "@/components/feedback/FeedbackModal";
+import { GlobalContextMenuHost } from "./GlobalContextMenuHost";
 import { Menu, PanelLeft, PanelLeftOpen } from "lucide-react";
 
 interface AppShellProps {
@@ -242,6 +243,9 @@ export function AppShell({ children }: AppShellProps) {
 
       {/* 4. 전역 플로팅 피드백 & 버그 제보 모달 */}
       <FeedbackModal />
+
+      {/* 5. 사이트 전역 우클릭 빠른 실행 컨텍스트 메뉴 */}
+      <GlobalContextMenuHost />
     </div>
   );
 }

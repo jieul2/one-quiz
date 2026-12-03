@@ -18,6 +18,8 @@ import {
   Megaphone,
 } from "lucide-react";
 import { toast } from "@/lib/toast";
+import { ContextMenu, type ContextMenuHeader, type ContextMenuSection } from "@/components/common/ContextMenu";
+import { useContextMenu } from "@/lib/hooks/useContextMenu";
 
 interface CommentData {
   id: string;
@@ -90,6 +92,11 @@ export function BoardView() {
   // 상세 모달
   const [selectedPost, setSelectedPost] = useState<PostData | null>(null);
   const [commentInput, setCommentInput] = useState("");
+  const {
+    menuState: boardMenuState,
+    openContextMenu,
+    closeContextMenu,
+  } = useContextMenu<PostData | null>();
 
   const loadPosts = async () => {
     try {
@@ -361,7 +368,10 @@ export function BoardView() {
       </div>
 
       {/* ================= 3. 게시글 목록 ================= */}
-      <div className="space-y-2.5">
+      <div
+        onContextMenu={(e) => openContextMenu(e, null)}
+        className="space-y-2.5"
+      >
         {isLoading ? (
           <div className="p-12 text-center bg-surface-container-lowest border border-outline-variant rounded-xl">
             <span className="ui-caption text-on-surface-variant">게시글을 불러오는 중...</span>
@@ -380,6 +390,7 @@ export function BoardView() {
               <div
                 key={post._id}
                 onClick={() => handleOpenDetail(post)}
+                onContextMenu={(e) => openContextMenu(e, post)}
                 className="p-4 bg-surface-container-lowest hover:bg-surface-container-low border border-outline-variant hover:border-primary/50 rounded-xl transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3 group"
               >
                 <div className="space-y-1.5 flex-1 min-w-0">
@@ -675,6 +686,76 @@ export function BoardView() {
           </div>
         </div>
       )}
+
+      <ContextMenu
+        isOpen={Boolean(boardMenuState)}
+        x={boardMenuState?.x ?? 0}
+        y={boardMenuState?.y ?? 0}
+        onClose={closeContextMenu}
+        header={
+          boardMenuState?.data
+            ? ({
+                title: boardMenuState.data.title,
+                badge: boardMenuState.data.category,
+                subtitle: `작성자: ${boardMenuState.data.authorName}`,
+                metaChips: [
+                  { label: "조회", value: String(boardMenuState.data.views) },
+                  { label: "좋아요", value: String(boardMenuState.data.likes?.length || 0) },
+                  { label: "댓글", value: String(boardMenuState.data.comments?.length || 0) },
+                ],
+              } satisfies ContextMenuHeader)
+            : ({
+                title: "커뮤니티 광장",
+                badge: selectedCategory,
+              } satisfies ContextMenuHeader)
+        }
+        sections={
+          (boardMenuState?.data
+            ? [
+                {
+                  id: "post-actions",
+                  items: [
+                    {
+                      id: "open-post",
+                      label: "게시글 상세 보기",
+                      icon: <Eye size={14} className="text-primary" />,
+                      variant: "primary",
+                      onClick: () => handleOpenDetail(boardMenuState.data!),
+                    },
+                    {
+                      id: "like-post",
+                      label:
+                        userEmail && boardMenuState.data.likes?.includes(userEmail)
+                          ? "좋아요 취소"
+                          : "좋아요 누르기",
+                      icon: <ThumbsUp size={14} className="text-sky-500" />,
+                      onClick: () => handleToggleLike(boardMenuState.data!._id),
+                    },
+                    {
+                      id: "write-new-post",
+                      label: "새 게시글 작성",
+                      icon: <Plus size={14} />,
+                      onClick: () => setIsWriteOpen(true),
+                    },
+                  ],
+                },
+              ]
+            : [
+                {
+                  id: "board-actions",
+                  items: [
+                    {
+                      id: "write-new-post-empty",
+                      label: "새 게시글 작성하기",
+                      icon: <Plus size={14} className="text-primary" />,
+                      variant: "primary",
+                      onClick: () => setIsWriteOpen(true),
+                    },
+                  ],
+                },
+              ]) satisfies ContextMenuSection[]
+        }
+      />
     </div>
   );
 }

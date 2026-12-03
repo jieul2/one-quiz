@@ -2,14 +2,20 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import {
-  ChevronLeft,
-  ChevronRight,
   Plus,
-  RefreshCw,
-  FolderPlus,
+  Edit3,
+  Copy,
+  Trash2,
+  CalendarPlus,
+  Clock,
+  CalendarDays,
+  CalendarRange,
+  List,
 } from "lucide-react";
 import {
   CalendarEvent,
+  CalendarViewMode,
+  DayCellData,
   DEFAULT_CATEGORIES,
   getEventColorStyles,
   formatDateKey,
@@ -21,20 +27,20 @@ import {
 } from "./calendarTypes";
 import { CalendarDayModal } from "./CalendarDayModal";
 import { EventFormModal } from "./EventFormModal";
-import { SaveStatusIndicator, SaveStatus } from "@/components/common/SaveStatusIndicator";
+import { CalendarHeader } from "./CalendarHeader";
+import { CalendarAgendaViews } from "./CalendarAgendaViews";
+import { SaveStatus } from "@/components/common/SaveStatusIndicator";
+import { ContextMenu, type ContextMenuHeader, type ContextMenuSection } from "@/components/common/ContextMenu";
+import { useContextMenu } from "@/lib/hooks/useContextMenu";
+import { toast } from "@/lib/toast";
+import { alertModal } from "@/lib/alert";
 import { useMounted } from "@/lib/hooks/useMounted";
 import { useTheme } from "next-themes";
 import { THEME_LIST } from "@/lib/themes/themeList";
 
-type ViewMode = "month" | "week" | "day" | "list";
-
-interface DayCellData {
-  date: Date;
-  dateKey: string;
-  isCurrentMonth: boolean;
-  dayNumber: number;
-  dayOfWeek: number; // 0: 월, 6: 일
-}
+type CalendarContextTarget =
+  | { kind: "event"; event: CalendarEvent }
+  | { kind: "day"; date: Date; dateKey: string };
 
 interface SpanningTrackSegment {
   evt: CalendarEvent;
@@ -64,7 +70,8 @@ export function CalendarView() {
 
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [viewMode, setViewMode] = useState<ViewMode>("month");
+  const [viewMode, setViewMode] = useState<CalendarViewMode>("month");
+  const { menuState, openContextMenu, closeContextMenu } = useContextMenu<CalendarContextTarget>();
 
   // 저장 상태 인디케이터 관리
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
@@ -736,149 +743,215 @@ export function CalendarView() {
     setIsEventFormOpen(true);
   };
 
+  // ================= 8. 캘린더 띠 & 날짜 셀 우클릭 컨텍스트 메뉴 구성 =================
+  const getContextMenuView = (): {
+    header?: ContextMenuHeader;
+    sections: ContextMenuSection[];
+  } => {
+    if (!menuState) return { sections: [] };
+    const target = menuState.data;
+
+    if (target.kind === "event") {
+      const evt = target.event;
+      const startKey = getLocalDateKey(evt.startDate);
+      const endKey = getLocalDateKey(evt.endDate);
+      const durationDays = Math.max(1, getDaysDiff(startKey, endKey) + 1);
+      const timeLabel = evt.allDay ? "종일" : getEventTimeDisplay(evt, true).timeText;
+      const catInfo =
+        DEFAULT_CATEGORIES.find((c) => c.id === evt.category) ||
+        DEFAULT_CATEGORIES.find((c) => c.color.toLowerCase() === (evt.color || "").toLowerCase());
+      const styles = getEventColorStyles(evt.color, isDark);
+
+      return {
+        header: {
+          title: evt.title || "제목 없는 일정",
+          subtitle: evt.description?.trim() || undefined,
+          badge: `${durationDays}일`,
+          dotColor: styles.accentColor,
+          metaChips: [
+            {
+              label: "기간",
+              value: startKey === endKey ? startKey : `${startKey.slice(5)} ~ ${endKey.slice(5)}`,
+            },
+            { label: "구분", value: timeLabel },
+            { label: "카테고리", value: catInfo?.label || "사용자 지정" },
+          ],
+        },
+        sections: [
+          {
+            id: "event-color",
+            items: [
+              {
+                type: "swatches",
+                id: "bar-color-swatch",
+                label: "띠 색상 / 카테고리 즉시 변경",
+                activeId: catInfo?.id,
+                options: DEFAULT_CATEGORIES.map((c) => ({
+                  id: c.id,
+                  label: c.label,
+                  color: c.color,
+                  onSelect: () => {
+                    if (!evt._id) return;
+                    handleSaveEvent({ _id: evt._id, color: c.color, category: c.id });
+                    toast.success(`일정 색상을 '${c.label}'(으)로 변경했습니다.`);
+                  },
+                })),
+              },
+            ],
+          },
+          {
+            id: "event-quick-actions",
+            title: "빠른 속성 조정",
+            items: [
+              {
+                id: "toggle-all-day",
+                label: evt.allDay ? "시간 지정 일정으로 전환" : "종일 일정으로 전환",
+                icon: <Clock size={14} className="text-sky-500" />,
+                onClick: () => {
+                  if (!evt._id) return;
+                  const nextAllDay = !evt.allDay;
+                  handleSaveEvent({
+                    _id: evt._id,
+                    allDay: nextAllDay,
+                    startDate: nextAllDay ? `${startKey}T00:00:00` : `${startKey}T09:00:00`,
+                    endDate: nextAllDay ? `${endKey}T23:59:59` : `${endKey}T10:00:00`,
+                  });
+                  toast.success(
+                    nextAllDay ? "종일 일정으로 전환했습니다." : "시간 지정(09:00~10:00)으로 전환했습니다.",
+                  );
+                },
+              },
+              {
+                id: "extend-one-day",
+                label: "종료일 +1일 연장",
+                icon: <CalendarRange size={14} className="text-emerald-500" />,
+                onClick: () => {
+                  if (!evt._id) return;
+                  const nextEnd = parseDateOnly(endKey);
+                  nextEnd.setDate(nextEnd.getDate() + 1);
+                  const nextEndKey = formatDateKey(nextEnd);
+                  const timePart = evt.endDate.includes("T") ? evt.endDate.split("T")[1] : "23:59:59";
+                  handleSaveEvent({
+                    _id: evt._id,
+                    endDate: `${nextEndKey}T${timePart}`,
+                  });
+                  toast.success(`종료일을 ${nextEndKey}로 1일 연장했습니다.`);
+                },
+              },
+              {
+                id: "duplicate-event",
+                label: "일정 복제",
+                icon: <Copy size={14} className="text-primary" />,
+                onClick: () => {
+                  handleSaveEvent({
+                    title: `${evt.title} (복사본)`,
+                    description: evt.description || "",
+                    startDate: evt.startDate,
+                    endDate: evt.endDate,
+                    allDay: evt.allDay,
+                    category: evt.category || "work",
+                    color: evt.color || "#d97706",
+                  });
+                  toast.success("일정을 복제했습니다.");
+                },
+              },
+            ],
+          },
+          {
+            id: "event-edit-delete",
+            items: [
+              {
+                id: "edit-event",
+                label: "상세 수정 열기",
+                icon: <Edit3 size={14} className="text-primary" />,
+                variant: "primary",
+                onClick: () => handleOpenEditModal(evt),
+              },
+              {
+                id: "delete-event",
+                label: "일정 삭제",
+                icon: <Trash2 size={14} />,
+                variant: "danger",
+                onClick: async () => {
+                  if (!evt._id) return;
+                  const ok = await alertModal.confirm(
+                    `'${evt.title}' 일정을 삭제하시겠습니까?`,
+                    "일정 삭제",
+                  );
+                  if (ok) {
+                    await handleDeleteEvent(evt._id);
+                    toast.success("일정이 삭제되었습니다.");
+                  }
+                },
+              },
+            ],
+          },
+        ],
+      };
+    }
+
+    // 날짜 셀 우클릭 메뉴
+    const dayEvents = eventsByDate.get(target.dateKey) || [];
+    return {
+      header: {
+        title: target.dateKey,
+        badge: `${dayEvents.length}개 일정`,
+        subtitle: dayEvents.length > 0 ? `대표: ${dayEvents[0].title}` : "등록된 일정이 없습니다",
+      },
+      sections: [
+        {
+          id: "day-actions",
+          items: [
+            {
+              id: "create-on-day",
+              label: "이 날짜에 새 일정 만들기",
+              icon: <CalendarPlus size={14} className="text-primary" />,
+              variant: "primary",
+              onClick: () => handleOpenCreateModal(target.date),
+            },
+            {
+              id: "open-day-list",
+              label: "이 날짜 상세 목록 보기",
+              icon: <List size={14} />,
+              onClick: () => {
+                setSelectedDateKey(target.dateKey);
+                setSelectedDayForModal(target.date);
+                setSelectedDayAnchorRect(null);
+              },
+            },
+            {
+              id: "jump-today",
+              label: "오늘 날짜로 이동",
+              icon: <CalendarDays size={14} />,
+              onClick: () => goToday(),
+            },
+          ],
+        },
+      ],
+    };
+  };
+  const contextMenuView = getContextMenuView();
+
   return (
     <div className="w-full space-y-4 text-on-surface">
-      {/* ================= 1. 최상단 헤더 (플랫 헤더 표준) ================= */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-outline-variant">
-        <div className="min-w-0 flex-1 w-full">
-          <h1 className="ui-page-title break-keep">캘린더</h1>
-        </div>
-
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar scrollbar-none flex-nowrap py-0.5 max-w-full w-full md:w-auto md:shrink-0">
-          {/* 저장 상태 인디케이터 */}
-          <SaveStatusIndicator status={saveStatus} savedAt={savedTimeStr} />
-
-          {/* 새로고침 아이콘 */}
-          <button
-            onClick={fetchEvents}
-            disabled={isLoading}
-            className="p-1.5 rounded-md text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors cursor-pointer border border-outline-variant shrink-0"
-            title="일정 새로고침"
-          >
-            <RefreshCw size={15} className={isLoading ? "animate-spin text-primary" : ""} />
-          </button>
-
-          {/* + 일정 추가 버튼 */}
-          <button
-            onClick={() => handleOpenCreateModal()}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-primary hover:opacity-90 text-on-primary font-semibold rounded-md text-sm transition-all shadow-xs cursor-pointer shrink-0 whitespace-nowrap"
-          >
-            <Plus size={15} className="shrink-0" />
-            <span>일정 추가</span>
-          </button>
-        </div>
-      </div>
-
-      {/* ================= 2. 서브 컨트롤 툴바 (사진1) ================= */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 text-sm">
-        {/* 좌측: 카테고리 필터 + 이전/다음 월 + 오늘 버튼 */}
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar scrollbar-none flex-nowrap py-0.5 max-w-full w-full md:w-auto md:flex-1">
-          <div className="relative shrink-0">
-            <button
-              onClick={() => setIsCategoryFilterOpen(!isCategoryFilterOpen)}
-              className="px-3 py-1.5 bg-surface-container-low hover:bg-surface-container text-on-surface border border-outline-variant rounded-md font-medium transition-colors cursor-pointer flex items-center gap-1.5 text-sm shrink-0 whitespace-nowrap"
-            >
-              <FolderPlus size={15} className="text-primary shrink-0" />
-              <span>
-                {selectedCategoryFilter === "all"
-                  ? "카테고리"
-                  : DEFAULT_CATEGORIES.find((c) => c.id === selectedCategoryFilter)?.label || "카테고리"}
-              </span>
-            </button>
-
-            {isCategoryFilterOpen && (
-              <div className="absolute left-0 top-full mt-1.5 w-40 bg-surface-container-lowest border border-outline-variant rounded-md shadow-lg p-1.5 z-30 space-y-0.5 text-sm">
-                <button
-                  onClick={() => {
-                    setSelectedCategoryFilter("all");
-                    setIsCategoryFilterOpen(false);
-                  }}
-                  className={`w-full text-left px-2.5 py-1.5 rounded text-xs sm:text-sm font-medium transition-colors ${
-                    selectedCategoryFilter === "all"
-                      ? "bg-primary/10 text-primary font-bold"
-                      : "hover:bg-surface-container"
-                  }`}
-                >
-                  전체 일정 보기
-                </button>
-                {DEFAULT_CATEGORIES.map((c) => (
-                  <button
-                    key={c.id}
-                    onClick={() => {
-                      setSelectedCategoryFilter(c.id);
-                      setIsCategoryFilterOpen(false);
-                    }}
-                    className={`w-full text-left px-2.5 py-1.5 rounded text-xs sm:text-sm font-medium flex items-center gap-1.5 transition-colors ${
-                      selectedCategoryFilter === c.id
-                        ? "bg-primary/10 text-primary font-bold"
-                        : "hover:bg-surface-container"
-                    }`}
-                  >
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: c.color }} />
-                    <span>{c.label}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center bg-surface-container-low rounded-md border border-outline-variant p-0.5 shrink-0 whitespace-nowrap">
-            <button
-              onClick={goPrevMonth}
-              className="p-1 hover:bg-surface-container rounded transition-colors cursor-pointer text-on-surface shrink-0"
-              title="이전 달"
-            >
-              <ChevronLeft size={16} />
-            </button>
-            <button
-              onClick={goNextMonth}
-              className="p-1 hover:bg-surface-container rounded transition-colors cursor-pointer text-on-surface shrink-0"
-              title="다음 달"
-            >
-              <ChevronRight size={16} />
-            </button>
-          </div>
-
-          <button
-            onClick={goToday}
-            className="px-3 py-1.5 bg-surface-container-low hover:bg-surface-container text-on-surface border border-outline-variant rounded-md font-medium transition-colors cursor-pointer text-sm shrink-0 whitespace-nowrap"
-          >
-            오늘
-          </button>
-        </div>
-
-        {/* 중앙: 2026년 10월 / 11월 (사진1 & 사진2) */}
-        <div className="text-center shrink-0 whitespace-nowrap">
-          <h2 className="ui-section-title font-mono">
-            {year}년 {month + 1}월
-          </h2>
-        </div>
-
-        {/* 우측: 월 / 주 / 일 / 목록 뷰 스위처 */}
-        <div className="flex items-center bg-surface-container-low p-0.5 rounded-md border border-outline-variant self-start md:self-auto shrink-0 whitespace-nowrap overflow-x-auto no-scrollbar scrollbar-none">
-          {(["month", "week", "day", "list"] as ViewMode[]).map((mode) => {
-            const labels: Record<ViewMode, string> = {
-              month: "월",
-              week: "주",
-              day: "일",
-              list: "목록",
-            };
-            return (
-              <button
-                key={mode}
-                onClick={() => setViewMode(mode)}
-                className={`px-3 py-1.5 rounded text-sm transition-colors cursor-pointer ${
-                  viewMode === mode
-                    ? "bg-surface-container text-on-surface font-semibold"
-                    : "text-on-surface-variant hover:text-on-surface font-light"
-                }`}
-              >
-                {labels[mode]}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <CalendarHeader
+        year={year}
+        month={month}
+        viewMode={viewMode}
+        setViewMode={setViewMode}
+        saveStatus={saveStatus}
+        savedTimeStr={savedTimeStr}
+        isLoading={isLoading}
+        onRefresh={fetchEvents}
+        onCreateEvent={() => handleOpenCreateModal()}
+        isCategoryFilterOpen={isCategoryFilterOpen}
+        setIsCategoryFilterOpen={setIsCategoryFilterOpen}
+        selectedCategoryFilter={selectedCategoryFilter}
+        setSelectedCategoryFilter={setSelectedCategoryFilter}
+        onPrevMonth={goPrevMonth}
+        onNextMonth={goNextMonth}
+        onToday={goToday}
+      />
 
       {/* 🌟 캘린더 막대 리사이즈 중 실시간 기간 안내 툴팁 배지 */}
       {resizingEvent && (resizePreviewStartDate || resizePreviewEndDate) && (
@@ -900,20 +973,6 @@ export function CalendarView() {
               ) + 1
             )}
             일간)
-          </span>
-        </div>
-      )}
-
-      {/* 🌟 캘린더 드래그 앤 드롭 이동 중 상단 실시간 안내 배지 */}
-      {draggingEvent && dragPreview && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 px-3.5 py-1.5 bg-primary text-on-primary rounded-lg shadow-md text-xs font-semibold flex items-center gap-2 pointer-events-none transition-all duration-150">
-          <span>이동 중: {draggingEvent.title}</span>
-          <span className="opacity-60">|</span>
-          <span className="font-mono">
-            {dragPreview.startKey} ~ {dragPreview.endKey}
-          </span>
-          <span className="text-[10px] bg-black/20 px-2 py-0.5 rounded-full">
-            {dragPreview.dayDiff > 0 ? `+${dragPreview.dayDiff}일` : `${dragPreview.dayDiff}일`}
           </span>
         </div>
       )}
@@ -1000,13 +1059,16 @@ export function CalendarView() {
                           onDragOver={(e) => handleCellDragOver(e, day.dateKey)}
                           onDrop={(e) => handleCellDrop(e, day.dateKey)}
                           onClick={(e) => handleSelectDayCell(day, e.currentTarget)}
+                          onContextMenu={(e) =>
+                            openContextMenu(e, { kind: "day", date: day.date, dateKey: day.dateKey })
+                          }
                           className={`h-full p-1.5 sm:p-2 pointer-events-auto transition-colors cursor-pointer group flex flex-col justify-between ${
                             !day.isCurrentMonth
                               ? "opacity-35 bg-surface-container-low/20"
                               : "hover:bg-surface-container-low/40"
                           } ${isSelected ? "ring-1 ring-white/70 dark:ring-white/80 rounded-sm" : ""} ${
-                            isOver ? "bg-primary/20 ring-2 ring-primary ring-inset" : ""
-                          } ${isResizeTarget ? "bg-primary/15 ring-2 ring-primary/40 ring-inset" : ""}`}
+                            isOver ? "bg-surface-container/70 ring-1 ring-outline-variant ring-inset" : ""
+                          } ${isResizeTarget ? "bg-surface-container/45 ring-1 ring-outline-variant/70 ring-inset" : ""}`}
                         >
                           {/* 날짜 번호 및 추가 버튼 (사진2: 좌측 상단 일자) */}
                           <div className="flex items-center justify-between text-xs leading-none">
@@ -1025,7 +1087,7 @@ export function CalendarView() {
                             </span>
 
                             {isOver ? (
-                              <span className="px-1.5 py-0.5 rounded bg-primary text-on-primary text-[10px] font-bold shadow-xs animate-in zoom-in-95 duration-100">
+                              <span className="px-1.5 py-0.5 rounded bg-surface-container-highest text-on-surface border border-outline-variant text-[10px] font-medium shadow-2xs">
                                 여기에 이동
                               </span>
                             ) : (
@@ -1059,10 +1121,10 @@ export function CalendarView() {
                           className="px-0.5 h-full relative"
                         >
                           <div
-                            className={`w-full h-full flex items-center justify-between text-[10px] sm:text-[11px] font-bold border-2 border-dashed border-primary bg-primary/20 dark:bg-primary/30 text-primary shadow-md shadow-primary/20 ring-2 ring-primary/40 backdrop-blur-[1px] animate-pulse ${
+                            className={`w-full h-full flex items-center justify-between text-[10px] sm:text-[11px] font-medium border border-dashed border-on-surface-variant/45 bg-surface-container-high/80 dark:bg-surface-container-high/90 text-on-surface shadow-xs backdrop-blur-[2px] ${
                               skeletonSeg.isContinuationFromPrev
                                 ? "rounded-l-none border-l-0 pl-1"
-                                : "rounded-l-md border-l-[3.5px] pl-1.5"
+                                : "rounded-l-md border-l-2 pl-1.5"
                             } ${
                               skeletonSeg.isContinuationToNext
                                 ? "rounded-r-none border-r-0 pr-1"
@@ -1071,17 +1133,17 @@ export function CalendarView() {
                           >
                             <div className="flex items-center gap-1 min-w-0 truncate">
                               {skeletonSeg.isContinuationFromPrev ? (
-                                <span className="text-[9px]">◀</span>
+                                <span className="text-[9px] text-on-surface-variant">◀</span>
                               ) : (
-                                <span className="w-1.5 h-1.5 rounded-full bg-primary animate-ping shrink-0" />
+                                <span className="w-1.5 h-1.5 rounded-full bg-on-surface-variant/60 shrink-0" />
                               )}
                               <span className="truncate">{dragPreview?.title}</span>
                             </div>
                             <div className="flex items-center gap-1 shrink-0">
-                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold font-mono bg-primary text-on-primary shrink-0 shadow-xs">
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-medium font-mono bg-surface-container-lowest/90 text-on-surface-variant border border-outline-variant/70 shrink-0">
                                 {dragPreview?.startKey ? dragPreview.startKey.slice(5) : ""} ~ {dragPreview?.endKey ? dragPreview.endKey.slice(5) : ""}
                               </span>
-                              {skeletonSeg.isContinuationToNext && <span className="text-[9px]">▶</span>}
+                              {skeletonSeg.isContinuationToNext && <span className="text-[9px] text-on-surface-variant">▶</span>}
                             </div>
                           </div>
                         </div>
@@ -1120,10 +1182,10 @@ export function CalendarView() {
                                   className="px-0.5 h-full relative pointer-events-none z-20"
                                 >
                                   <div
-                                    className={`w-full h-full flex items-center justify-between text-[10px] sm:text-[11px] font-bold border-2 border-dashed border-primary bg-primary/20 dark:bg-primary/30 text-primary shadow-md shadow-primary/20 ring-2 ring-primary/40 backdrop-blur-[1px] animate-pulse ${
+                                    className={`w-full h-full flex items-center justify-between text-[10px] sm:text-[11px] font-medium border border-dashed border-on-surface-variant/45 bg-surface-container-high/80 dark:bg-surface-container-high/90 text-on-surface shadow-xs backdrop-blur-[2px] ${
                                       seg.isContinuationFromPrev
                                         ? "rounded-l-none border-l-0 pl-1"
-                                        : "rounded-l-md border-l-[3.5px] pl-1.5"
+                                        : "rounded-l-md border-l-2 pl-1.5"
                                     } ${
                                       seg.isContinuationToNext
                                         ? "rounded-r-none border-r-0 pr-1"
@@ -1132,20 +1194,20 @@ export function CalendarView() {
                                   >
                                     <div className="flex items-center gap-1 min-w-0 truncate">
                                       {seg.isContinuationFromPrev ? (
-                                        <span className="text-[9px]">◀</span>
+                                        <span className="text-[9px] text-on-surface-variant">◀</span>
                                       ) : (
-                                        <span className="w-1.5 h-1.5 rounded-full bg-primary animate-ping shrink-0" />
+                                        <span className="w-1.5 h-1.5 rounded-full bg-on-surface-variant/60 shrink-0" />
                                       )}
                                       <span className="truncate">{seg.evt.title}</span>
-                                      <span className="text-[9px] font-medium opacity-85 shrink-0 hidden sm:inline">
+                                      <span className="text-[9px] font-medium text-on-surface-variant shrink-0 hidden sm:inline">
                                         ({isStartEdge ? "시작일 조절" : "종료일 조절"})
                                       </span>
                                     </div>
                                     <div className="flex items-center gap-1 shrink-0">
-                                      <span className="px-1.5 py-0.5 rounded text-[9px] font-bold font-mono bg-primary text-on-primary shrink-0 shadow-xs">
+                                      <span className="px-1.5 py-0.5 rounded text-[9px] font-medium font-mono bg-surface-container-lowest/90 text-on-surface-variant border border-outline-variant/70 shrink-0">
                                         {curDuration}일 ({curStartKey ? curStartKey.slice(5) : ""}~{curEndKey ? curEndKey.slice(5) : ""})
                                       </span>
-                                      {seg.isContinuationToNext && <span className="text-[9px]">▶</span>}
+                                      {seg.isContinuationToNext && <span className="text-[9px] text-on-surface-variant">▶</span>}
                                     </div>
                                   </div>
                                 </div>
@@ -1182,6 +1244,9 @@ export function CalendarView() {
                                     e.stopPropagation();
                                     handleOpenEditModal(seg.evt);
                                   }}
+                                  onContextMenu={(e) =>
+                                    openContextMenu(e, { kind: "event", event: seg.evt })
+                                  }
                                   style={{
                                     backgroundColor: styles.bgRgba,
                                     borderColor: styles.borderRgba,
@@ -1265,133 +1330,23 @@ export function CalendarView() {
         </div>
       )}
 
-      {/* ================= 4. 주간 뷰 (Week View) ================= */}
-      {viewMode === "week" && (
-        <div className="bg-surface-container-lowest border border-outline-variant rounded-lg p-4 space-y-3">
-          <div className="text-xs text-on-surface-variant font-light">
-            이번 주 핵심 일정 브리핑 ({weeks[0] ? `${weeks[0][0].dateKey} ~ ${weeks[0][6].dateKey}` : ""})
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-7 gap-2">
-            {weeks[0]?.map((day) => {
-              const dayEvents = eventsByDate.get(day.dateKey) || [];
-              const isToday = day.dateKey === todayKey;
-              const days = ["월", "화", "수", "목", "금", "토", "일"];
-
-              return (
-                <div
-                  key={day.dateKey}
-                  onClick={(e) => handleSelectDayCell(day, e.currentTarget)}
-                  className="bg-surface-container-low border border-outline-variant rounded-md p-2.5 min-h-[160px] flex flex-col justify-between cursor-pointer hover:border-primary/50 transition-colors"
-                >
-                  <div className="flex items-center justify-between pb-1.5 border-b border-outline-variant text-xs">
-                    <span className="font-semibold">{days[day.dayOfWeek]}</span>
-                    <span className={`font-mono ${isToday ? "text-primary font-bold" : ""}`}>
-                      {day.dayNumber}일
-                    </span>
-                  </div>
-
-                  <div className="space-y-1 my-2 flex-1 overflow-y-auto">
-                    {dayEvents.map((evt) => {
-                      const styles = getEventColorStyles(evt.color, isDark);
-                      return (
-                        <div
-                          key={evt._id || evt.title}
-                          className="px-2 py-1 rounded-md text-[11px] truncate border border-l-[3px] font-semibold transition-all hover:brightness-105 shadow-2xs"
-                          style={{
-                            backgroundColor: styles.bgRgba,
-                            borderColor: styles.borderRgba,
-                            borderLeftColor: styles.accentColor,
-                            color: styles.textColor,
-                          }}
-                        >
-                          {evt.title}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* ================= 5. 일간 뷰 (Day View) ================= */}
-      {viewMode === "day" && (
-        <div className="bg-surface-container-lowest border border-outline-variant rounded-lg p-4 space-y-4">
-          <div className="flex items-center justify-between border-b border-outline-variant pb-2">
-            <h3 className="font-bold text-sm text-on-surface font-mono">
-              {todayKey} 오늘의 일정
-            </h3>
-            <button
-              onClick={() => handleOpenCreateModal(new Date())}
-              className="text-xs text-primary hover:underline font-medium"
-            >
-              + 이 날에 추가
-            </button>
-          </div>
-
-          <div className="space-y-2">
-            {(eventsByDate.get(todayKey) || []).map((evt) => {
-              const styles = getEventColorStyles(evt.color, isDark);
-              return (
-                <div
-                  key={evt._id || evt.title}
-                  onClick={() => handleOpenEditModal(evt)}
-                  style={{
-                    backgroundColor: styles.bgRgba,
-                    borderColor: styles.borderRgba,
-                    color: styles.textColor,
-                  }}
-                  className="p-3 rounded-lg border flex items-center justify-between cursor-pointer hover:brightness-105 transition-colors shadow-2xs"
-                >
-                  <div className="flex items-center gap-2">
-                    <span
-                      className="w-2 h-2 rounded-full"
-                      style={{ backgroundColor: styles.accentColor }}
-                    />
-                    <span className="font-semibold text-xs sm:text-sm">{evt.title}</span>
-                  </div>
-                  <span className="text-[11px] font-mono opacity-80">
-                    {(getLocalDateKey(evt?.startDate) || "").slice(5)} ~ {(getLocalDateKey(evt?.endDate) || "").slice(5)}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* ================= 6. 목록 뷰 (List View) ================= */}
-      {viewMode === "list" && (
-        <div className="bg-surface-container-lowest border border-outline-variant rounded-lg p-4 space-y-2">
-          <div className="text-xs text-on-surface-variant font-light pb-2 border-b border-outline-variant">
-            전체 일정 목록 ({filteredEvents.length}개)
-          </div>
-          <div className="space-y-1.5">
-            {filteredEvents.map((evt) => {
-              const styles = getEventColorStyles(evt.color, isDark);
-              return (
-                <div
-                  key={evt._id || evt.title}
-                  onClick={() => handleOpenEditModal(evt)}
-                  className="flex items-center justify-between p-2.5 rounded-lg hover:bg-surface-container-low border border-outline-variant text-xs cursor-pointer transition-colors shadow-2xs"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0 shadow-2xs"
-                      style={{ backgroundColor: styles.accentColor }}
-                    />
-                    <span className="font-medium text-on-surface truncate">{evt.title}</span>
-                  </div>
-                  <span className="text-[11px] font-mono text-on-surface-variant shrink-0">
-                    {(getLocalDateKey(evt?.startDate) || "").slice(5)} ~ {(getLocalDateKey(evt?.endDate) || "").slice(5)}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+      {/* ================= 4~6. 주간 / 일간 / 목록 뷰 ================= */}
+      {viewMode !== "month" && (
+        <CalendarAgendaViews
+          viewMode={viewMode}
+          weekDays={weeks[0] || []}
+          eventsByDate={eventsByDate}
+          filteredEvents={filteredEvents}
+          todayKey={todayKey}
+          isDark={isDark}
+          onSelectDayCell={handleSelectDayCell}
+          onOpenCreateModal={handleOpenCreateModal}
+          onOpenEditModal={handleOpenEditModal}
+          onContextMenuEvent={(e, evt) => openContextMenu(e, { kind: "event", event: evt })}
+          onContextMenuDay={(e, date, dateKey) =>
+            openContextMenu(e, { kind: "day", date, dateKey })
+          }
+        />
       )}
 
       {/* ================= 7. 사진 3 날짜 상세 팝오버 모달 ================= */}
@@ -1423,6 +1378,16 @@ export function CalendarView() {
           onDelete={handleDeleteEvent}
         />
       )}
+
+      {/* ================= 9. 캘린더 띠 & 날짜 셀 우클릭 메뉴 ================= */}
+      <ContextMenu
+        isOpen={Boolean(menuState)}
+        x={menuState?.x ?? 0}
+        y={menuState?.y ?? 0}
+        onClose={closeContextMenu}
+        header={contextMenuView.header}
+        sections={contextMenuView.sections}
+      />
     </div>
   );
 }

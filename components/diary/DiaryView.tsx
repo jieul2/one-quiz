@@ -33,7 +33,10 @@ import {
   Check,
 } from "lucide-react";
 import { toast } from "@/lib/toast";
+import { alertModal } from "@/lib/alert";
 import { SaveStatusIndicator, SaveStatus } from "@/components/common/SaveStatusIndicator";
+import { ContextMenu, type ContextMenuHeader, type ContextMenuSection } from "@/components/common/ContextMenu";
+import { useContextMenu } from "@/lib/hooks/useContextMenu";
 
 const CLOUD_NAME = process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME || "";
 const UPLOAD_PRESET = process.env.NEXT_PUBLIC_CLOUDINARY_UPLOAD_PRESET || "";
@@ -303,7 +306,8 @@ export function DiaryView({ initialTab = "diary" }: { initialTab?: "diary" | "no
 
   // 노트 삭제
   const handleDeleteNote = async (noteId: string) => {
-    if (!confirm("정말 이 지식노트를 삭제하시겠습니까?")) return;
+    const ok = await alertModal.confirm("정말 이 지식노트를 삭제하시겠습니까?", "지식노트 삭제");
+    if (!ok) return;
     try {
       const res = await fetch(`/api/notes?id=${noteId}`, { method: "DELETE" });
       if (res.ok) {
@@ -623,6 +627,111 @@ export function DiaryView({ initialTab = "diary" }: { initialTab?: "diary" | "no
     );
   };
 
+  const {
+    menuState: diaryMenuState,
+    openContextMenu,
+    closeContextMenu,
+  } = useContextMenu<
+    | { kind: "diary"; diary: DiaryType; expanded: boolean }
+    | { kind: "note"; note: NoteItem }
+  >();
+
+  const getDiaryContextMenuView = (): {
+    header?: ContextMenuHeader;
+    sections: ContextMenuSection[];
+  } => {
+    if (!diaryMenuState) return { sections: [] };
+    const target = diaryMenuState.data;
+
+    if (target.kind === "diary") {
+      const d = target.diary;
+      const isToday = isTodayDiary(d.createdAt);
+      const primaryItem =
+        d.items && d.items.length > 0 ? d.items[0] : { title: d.title || "오늘의 일기" };
+      const dateStr = new Date(d.createdAt).toLocaleDateString("ko-KR");
+      return {
+        header: {
+          title: primaryItem.title || "오늘의 일기",
+          subtitle: dateStr,
+          badge: isToday ? "오늘" : "보관됨",
+        },
+        sections: [
+          {
+            id: "diary-actions",
+            items: [
+              {
+                id: "toggle-diary-expand",
+                label: target.expanded ? "일기 카드 접기" : "일기 상세 펼치기",
+                icon: <Maximize2 size={14} className="text-primary" />,
+                variant: "primary",
+                onClick: () => toggleExpand(d._id),
+              },
+              {
+                id: "export-diary-note",
+                label: "지식노트로 복사/내보내기",
+                icon: <BookCopy size={14} className="text-sky-500" />,
+                onClick: () => handleExportDiaryToNote(d),
+              },
+              ...(isToday
+                ? [
+                    {
+                      id: "edit-today-diary",
+                      label: "오늘 일기 수정",
+                      icon: <Edit3 size={14} />,
+                      onClick: () => handleOpenEditModal(d),
+                    },
+                  ]
+                : []),
+            ],
+          },
+        ],
+      };
+    }
+
+    const n = target.note;
+    return {
+      header: {
+        title: n.title,
+        subtitle: `폴더: ${n.folder}`,
+        badge: n.sourceDiaryId ? "일기연동" : "지식노트",
+      },
+      sections: [
+        {
+          id: "note-actions",
+          items: [
+            {
+              id: "open-note",
+              label: "노트 본문 보기",
+              icon: <BookOpen size={14} className="text-primary" />,
+              variant: "primary",
+              onClick: () => setSelectedNote(n),
+            },
+            {
+              id: "edit-note",
+              label: "노트 수정",
+              icon: <Edit3 size={14} />,
+              onClick: () => handleOpenEditNoteModal(n),
+            },
+            {
+              id: "create-new-note",
+              label: "새 지식노트 추가",
+              icon: <Plus size={14} />,
+              onClick: () => handleOpenCreateNoteModal(),
+            },
+            {
+              id: "delete-note",
+              label: "노트 삭제",
+              icon: <Trash2 size={14} />,
+              variant: "danger",
+              onClick: () => handleDeleteNote(n._id),
+            },
+          ],
+        },
+      ],
+    };
+  };
+  const diaryContextMenuView = getDiaryContextMenuView();
+
   // 검색 필터링된 일기
   const filteredDiaries = diaries.filter((d) => {
     const q = searchQuery.toLowerCase();
@@ -812,6 +921,9 @@ export function DiaryView({ initialTab = "diary" }: { initialTab?: "diary" | "no
                     <div
                       key={diary._id}
                       onClick={() => toggleExpand(diary._id)}
+                      onContextMenu={(e) =>
+                        openContextMenu(e, { kind: "diary", diary, expanded: false })
+                      }
                       className="h-[156px] p-3 rounded-lg bg-surface-container-lowest border border-outline-variant flex flex-col justify-between hover:border-primary/50 transition-colors cursor-pointer group shadow-2xs"
                       title="클릭하여 일기 상세 내용 열기"
                     >
@@ -898,6 +1010,9 @@ export function DiaryView({ initialTab = "diary" }: { initialTab?: "diary" | "no
                 return (
                   <div
                     key={diary._id}
+                    onContextMenu={(e) =>
+                      openContextMenu(e, { kind: "diary", diary, expanded: true })
+                    }
                     className="min-h-[156px] p-3.5 sm:p-4 rounded-lg bg-surface-container-lowest border border-primary/50 ring-1 ring-primary/20 flex flex-col justify-between transition-all gap-3 shadow-sm"
                   >
                     {/* 카드 헤더 */}
@@ -1107,6 +1222,7 @@ export function DiaryView({ initialTab = "diary" }: { initialTab?: "diary" | "no
                     <div
                       key={note._id}
                       onClick={() => setSelectedNote(note)}
+                      onContextMenu={(e) => openContextMenu(e, { kind: "note", note })}
                       className={`p-3 rounded-xl border transition-all cursor-pointer flex flex-col gap-1.5 group ${
                         isSelected
                           ? "bg-surface-container-low border-primary ring-1 ring-primary/30 shadow-xs"
@@ -1733,6 +1849,15 @@ export function DiaryView({ initialTab = "diary" }: { initialTab?: "diary" | "no
           </div>
         </div>
       )}
+
+      <ContextMenu
+        isOpen={Boolean(diaryMenuState)}
+        x={diaryMenuState?.x ?? 0}
+        y={diaryMenuState?.y ?? 0}
+        onClose={closeContextMenu}
+        header={diaryContextMenuView.header}
+        sections={diaryContextMenuView.sections}
+      />
     </div>
   );
 }

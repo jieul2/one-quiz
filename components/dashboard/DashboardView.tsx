@@ -3,8 +3,11 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
-import { useSession, signIn } from "next-auth/react";
+import { useRouter } from "next/navigation";
+import { useSession } from "next-auth/react";
 import { useMounted } from "@/lib/hooks/useMounted";
+import { ContextMenu, type ContextMenuHeader, type ContextMenuSection } from "@/components/common/ContextMenu";
+import { useContextMenu } from "@/lib/hooks/useContextMenu";
 import {
   Calendar,
   CalendarDays,
@@ -37,6 +40,8 @@ import {
   Umbrella,
   Send,
   GripVertical,
+  ExternalLink,
+  EyeOff,
 } from "lucide-react";
 import { CalendarEvent, getLocalDateKey, getEventTimeDisplay, getLocalTimeStr } from "@/components/calendar/calendarTypes";
 import { toast } from "@/lib/toast";
@@ -85,6 +90,7 @@ interface DashboardTaskItem {
 }
 
 export function DashboardView() {
+  const router = useRouter();
   const { data: session } = useSession();
   const userName =
     session?.user?.name ||
@@ -554,6 +560,103 @@ export function DashboardView() {
     persistWidgets(reordered);
   };
 
+  const {
+    menuState: dashMenuState,
+    openContextMenu,
+    closeContextMenu,
+  } = useContextMenu<
+    | { kind: "widget"; widget: WidgetItem; index: number }
+    | { kind: "task"; task: DashboardTaskItem }
+  >();
+
+  const getDashContextMenuView = (): {
+    header?: ContextMenuHeader;
+    sections: ContextMenuSection[];
+  } => {
+    if (!dashMenuState) return { sections: [] };
+    const target = dashMenuState.data;
+
+    if (target.kind === "task") {
+      const t = target.task;
+      return {
+        header: {
+          title: t.text,
+          badge: t.done ? "오늘 완료됨" : "할일 진행중",
+        },
+        sections: [
+          {
+            id: "dash-task-actions",
+            items: [
+              {
+                id: "toggle-dash-task",
+                label: t.done ? "미완료로 복원" : "완료 처리하기",
+                icon: t.done ? (
+                  <Square size={14} className="text-on-surface-variant" />
+                ) : (
+                  <CheckSquare size={14} className="text-primary" />
+                ),
+                variant: "primary",
+                onClick: () => handleToggleTask(t.id),
+              },
+              {
+                id: "open-tasks-planner",
+                label: "할일 플래너 전체 보기",
+                icon: <ExternalLink size={14} />,
+                onClick: () => router.push("/tasks"),
+              },
+            ],
+          },
+        ],
+      };
+    }
+
+    const { widget, index } = target;
+    const link = getWidgetLink(widget.id);
+    return {
+      header: {
+        title: widget.title,
+        badge: `#${index + 1} / ${visibleWidgets.length}`,
+        subtitle: "드래그하거나 우클릭 메뉴로 위젯을 관리하세요",
+      },
+      sections: [
+        {
+          id: "dash-widget-actions",
+          items: [
+            {
+              id: "open-widget-page",
+              label: "전체 페이지로 열기",
+              icon: <ExternalLink size={14} className="text-primary" />,
+              variant: "primary",
+              onClick: () => router.push(link),
+            },
+            {
+              id: "move-widget-up",
+              label: "이전 위치로 이동",
+              icon: <ChevronUp size={14} />,
+              disabled: index === 0,
+              onClick: () => handleMoveVisibleWidget(widget.id, "up"),
+            },
+            {
+              id: "move-widget-down",
+              label: "다음 위치로 이동",
+              icon: <ChevronDown size={14} />,
+              disabled: index === visibleWidgets.length - 1,
+              onClick: () => handleMoveVisibleWidget(widget.id, "down"),
+            },
+            {
+              id: "hide-widget",
+              label: "대시보드에서 위젯 숨기기",
+              icon: <EyeOff size={14} />,
+              variant: "danger",
+              onClick: () => handleHideWidget(widget.id),
+            },
+          ],
+        },
+      ],
+    };
+  };
+  const dashContextMenuView = getDashContextMenuView();
+
   return (
     <div className="w-full space-y-5 text-on-surface select-none">
       {/* ================= 1. 최상단 대시보드 헤더 (전역 타이포그래피 모듈 통일) ================= */}
@@ -675,49 +778,50 @@ export function DashboardView() {
               key={widget.id}
               onDragOver={(e) => handleDragOver(e, widget.id)}
               onDrop={(e) => handleDrop(e, widget.id)}
+              onContextMenu={(e) => openContextMenu(e, { kind: "widget", widget, index: widgetIdx })}
               className={`relative h-[340px] min-h-[340px] bg-surface-container-lowest border border-outline-variant rounded-2xl overflow-hidden flex flex-col justify-between shadow-xs transition-all duration-200 group ${
                 isDragging
-                  ? "border-2 border-dashed border-primary/50 bg-primary/5 dark:bg-primary/10 scale-[0.98]"
+                  ? "border border-dashed border-outline-variant bg-surface-container-low/60 scale-[0.99] opacity-80"
                   : isOver
-                  ? "border-2 border-primary ring-2 ring-primary/25"
-                  : "hover:border-primary/40"
+                  ? "border border-on-surface-variant/45 ring-1 ring-on-surface-variant/20"
+                  : "hover:border-on-surface-variant/35"
               }`}
             >
               {/* 🌟 1. 드래그 오버 시 목표 위치 스켈레톤 와이어프레임 프리뷰 */}
               {isOver && draggedWidget && (
-                <div className="absolute inset-0 z-30 rounded-xl border-2 border-dashed border-primary bg-surface-container-lowest flex flex-col justify-between p-4 pointer-events-none text-primary animate-in fade-in zoom-in-95 duration-100">
+                <div className="absolute inset-0 z-30 rounded-2xl border border-dashed border-on-surface-variant/45 bg-surface-container-lowest/95 backdrop-blur-xs flex flex-col justify-between p-4 pointer-events-none text-on-surface">
                   {/* 스켈레톤 헤더 */}
-                  <div className="flex items-center justify-between pb-3 border-b border-primary/25">
+                  <div className="flex items-center justify-between pb-3 border-b border-outline-variant/60">
                     <div className="flex items-center gap-2">
-                      <div className="w-7 h-7 rounded-lg bg-primary/15 border border-primary/30 flex items-center justify-center text-primary">
+                      <div className="w-7 h-7 rounded-lg bg-surface-container border border-outline-variant/70 flex items-center justify-center text-on-surface-variant">
                         <WidgetIcon id={draggedWidget.id} />
                       </div>
-                      <span className="text-sm font-bold text-on-surface">{draggedWidget.title}</span>
+                      <span className="text-sm font-semibold text-on-surface">{draggedWidget.title}</span>
                     </div>
-                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-primary text-on-primary">
+                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-surface-container text-on-surface-variant border border-outline-variant/70">
                       여기로 이동
                     </span>
                   </div>
 
                   {/* 스켈레톤 본문 와이어프레임 */}
                   <div className="space-y-2.5 py-2 flex-1 flex flex-col justify-center">
-                    <div className="h-3.5 w-4/5 rounded-full bg-primary/20" />
-                    <div className="h-3 w-3/5 rounded-full bg-primary/25" />
+                    <div className="h-3.5 w-4/5 rounded-full bg-surface-container-high/80" />
+                    <div className="h-3 w-3/5 rounded-full bg-surface-container/90" />
                     <div className="grid grid-cols-2 gap-2 mt-2">
-                      <div className="h-16 rounded-lg bg-primary/10 border border-dashed border-primary/30 flex items-center justify-center text-xs font-semibold text-primary/70">
+                      <div className="h-16 rounded-lg bg-surface-container-low/80 border border-dashed border-outline-variant flex items-center justify-center text-xs font-medium text-on-surface-variant">
                         위젯 배치 슬롯
                       </div>
-                      <div className="h-16 rounded-lg bg-primary/10 border border-dashed border-primary/30 flex items-center justify-center text-xs font-semibold text-primary/70">
+                      <div className="h-16 rounded-lg bg-surface-container-low/80 border border-dashed border-outline-variant flex items-center justify-center text-xs font-medium text-on-surface-variant">
                         새 순서로 정렬
                       </div>
                     </div>
-                    <div className="h-3 w-2/3 rounded-full bg-primary/15" />
+                    <div className="h-3 w-2/3 rounded-full bg-surface-container/80" />
                   </div>
 
                   {/* 스켈레톤 하단 가이드 */}
-                  <div className="pt-2 border-t border-primary/20 flex items-center justify-center">
-                    <p className="text-xs font-bold text-primary flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-primary" />
+                  <div className="pt-2 border-t border-outline-variant/50 flex items-center justify-center">
+                    <p className="text-xs font-medium text-on-surface-variant flex items-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-on-surface-variant/60" />
                       마우스를 놓으면 이 자리에 배치됩니다
                     </p>
                   </div>
@@ -726,23 +830,23 @@ export function DashboardView() {
 
               {/* 🌟 2. 드래그 중인 원본 카드: 스켈레톤 고스트 와이어프레임 표시 */}
               {isDragging ? (
-                <div className="h-full flex flex-col justify-between p-4 pointer-events-none animate-pulse bg-primary/5">
-                  <div className="flex items-center justify-between pb-3 border-b border-primary/20">
+                <div className="h-full flex flex-col justify-between p-4 pointer-events-none bg-surface-container-low/50">
+                  <div className="flex items-center justify-between pb-3 border-b border-outline-variant/50">
                     <div className="flex items-center gap-2">
-                      <div className="w-6 h-6 rounded-lg bg-primary/20" />
-                      <div className="h-4 w-24 rounded-md bg-primary/20" />
+                      <div className="w-6 h-6 rounded-lg bg-surface-container-high/80" />
+                      <div className="h-4 w-24 rounded-md bg-surface-container-high/80" />
                     </div>
-                    <span className="text-[11px] font-bold text-primary px-2 py-0.5 rounded-full bg-primary/10">
+                    <span className="text-[11px] font-medium text-on-surface-variant px-2 py-0.5 rounded-full bg-surface-container border border-outline-variant/70">
                       이동 중...
                     </span>
                   </div>
                   <div className="space-y-3 py-4 flex-1 flex flex-col justify-center">
-                    <div className="h-3 w-3/4 rounded-full bg-primary/15" />
-                    <div className="h-3 w-1/2 rounded-full bg-primary/20" />
-                    <div className="h-3 w-5/6 rounded-full bg-primary/15" />
-                    <div className="h-16 w-full rounded-xl bg-primary/10 border border-primary/20 mt-2" />
+                    <div className="h-3 w-3/4 rounded-full bg-surface-container/90" />
+                    <div className="h-3 w-1/2 rounded-full bg-surface-container-high/70" />
+                    <div className="h-3 w-5/6 rounded-full bg-surface-container/90" />
+                    <div className="h-16 w-full rounded-xl bg-surface-container-low/80 border border-outline-variant/60 mt-2" />
                   </div>
-                  <div className="h-2 w-1/3 rounded-full bg-primary/15" />
+                  <div className="h-2 w-1/3 rounded-full bg-surface-container/80" />
                 </div>
               ) : (
                 <>
@@ -832,6 +936,7 @@ export function DashboardView() {
                         setNewTaskInput={setNewTaskInput}
                         onAddTask={handleAddTask}
                         onToggleTask={handleToggleTask}
+                        onContextMenuTask={(e, task) => openContextMenu(e, { kind: "task", task })}
                       />
                     )}
                     {widget.id === "dday" && <DdayWidget events={calendarEvents} />}
@@ -852,8 +957,18 @@ export function DashboardView() {
 
       {/* ================= 3. 하단 안내 문구 (사진 1 동일) ================= */}
       <div className="text-xs sm:text-sm text-on-surface-variant font-light pt-2">
-        ※ 위젯 상단 헤더를 드래그하거나 화살표(▲/▼) 버튼으로 순서를 바꾸고, &quot;위젯&quot; 버튼이나 x 로 추가·제거하세요. 본문 내용은 자유롭게 선택 및 복사할 수 있습니다.
+        ※ 위젯 상단 헤더를 드래그하거나 화살표(▲/▼)·우클릭 메뉴로 순서를 바꾸고, &quot;위젯&quot; 버튼이나 x 로 추가·제거하세요. 본문 내용은 자유롭게 선택 및 복사할 수 있습니다.
       </div>
+
+      {/* 대시보드 위젯 & 항목 우클릭 컨텍스트 메뉴 */}
+      <ContextMenu
+        isOpen={Boolean(dashMenuState)}
+        x={dashMenuState?.x ?? 0}
+        y={dashMenuState?.y ?? 0}
+        onClose={closeContextMenu}
+        header={dashContextMenuView.header}
+        sections={dashContextMenuView.sections}
+      />
     </div>
   );
 }
@@ -1409,6 +1524,7 @@ function TodayTasksWidget({
   setNewTaskInput,
   onAddTask,
   onToggleTask,
+  onContextMenuTask,
 }: {
   tasks: DashboardTaskItem[];
   archivedDoneCount: number;
@@ -1416,6 +1532,7 @@ function TodayTasksWidget({
   setNewTaskInput: (v: string) => void;
   onAddTask: (e: React.FormEvent) => void;
   onToggleTask: (id: string) => void;
+  onContextMenuTask?: (e: React.MouseEvent, task: DashboardTaskItem) => void;
 }) {
   return (
     <div className="flex flex-col justify-between h-full space-y-2">
@@ -1438,6 +1555,7 @@ function TodayTasksWidget({
               <div
                 key={task.id}
                 onClick={() => onToggleTask(task.id)}
+                onContextMenu={(e) => onContextMenuTask?.(e, task)}
                 className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-surface-container-low cursor-pointer text-xs sm:text-sm transition-colors"
               >
                 {task.done ? (

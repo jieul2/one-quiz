@@ -2,9 +2,12 @@
 
 import React, { useState, useEffect, useCallback } from "react";
 import { useSession } from "next-auth/react";
-import { Bookmark, Star, Plus, Trash2, ExternalLink } from "lucide-react";
+import { Bookmark, Star, Plus, Trash2, ExternalLink, Copy } from "lucide-react";
 import { SaveStatusIndicator, SaveStatus } from "@/components/common/SaveStatusIndicator";
+import { ContextMenu, type ContextMenuHeader, type ContextMenuSection } from "@/components/common/ContextMenu";
+import { useContextMenu } from "@/lib/hooks/useContextMenu";
 import { toast } from "@/lib/toast";
+import { alertModal } from "@/lib/alert";
 
 interface BookmarkItem {
   id: string;
@@ -13,6 +16,10 @@ interface BookmarkItem {
   category: string;
   starred: boolean;
 }
+
+type BookmarkContextTarget =
+  | { kind: "card"; bookmark: BookmarkItem }
+  | { kind: "board" };
 
 const DEFAULT_BOOKMARKS: BookmarkItem[] = [];
 
@@ -132,11 +139,98 @@ export function BookmarksView() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm("이 북마크를 삭제하시겠습니까?")) return;
+    const ok = await alertModal.confirm("이 북마크를 삭제하시겠습니까?", "북마크 삭제");
+    if (!ok) return;
     const updated = bookmarks.filter((b) => b.id !== id);
     await persistBookmarks(updated);
     toast.info("북마크가 삭제되었습니다.");
   };
+
+  const {
+    menuState: bookmarkMenuState,
+    openContextMenu,
+    closeContextMenu,
+  } = useContextMenu<BookmarkContextTarget>();
+
+  const getBookmarkContextMenuView = (): {
+    header?: ContextMenuHeader;
+    sections: ContextMenuSection[];
+  } => {
+    if (!bookmarkMenuState) return { sections: [] };
+    const target = bookmarkMenuState.data;
+    if (target.kind === "card") {
+      const bm = target.bookmark;
+      return {
+        header: {
+          title: bm.title,
+          subtitle: bm.url,
+          badge: bm.category,
+        },
+        sections: [
+          {
+            id: "bm-actions",
+            items: [
+              {
+                id: "open-bm-tab",
+                label: "새 탭에서 열기",
+                icon: <ExternalLink size={14} className="text-primary" />,
+                variant: "primary",
+                onClick: () => window.open(bm.url, "_blank", "noopener,noreferrer"),
+              },
+              {
+                id: "copy-bm-url",
+                label: "URL 링크 복사",
+                icon: <Copy size={14} />,
+                onClick: async () => {
+                  try {
+                    await navigator.clipboard.writeText(bm.url);
+                    toast.success("URL이 클립보드에 복사되었습니다.");
+                  } catch {
+                    toast.error("URL 복사 실패");
+                  }
+                },
+              },
+              {
+                id: "star-bm",
+                label: bm.starred ? "즐겨찾기 해제" : "즐겨찾기 등록",
+                icon: <Star size={14} className="text-amber-500" />,
+                onClick: () => toggleStar(bm.id),
+              },
+              {
+                id: "delete-bm",
+                label: "북마크 삭제",
+                icon: <Trash2 size={14} />,
+                variant: "danger",
+                onClick: () => handleDelete(bm.id),
+              },
+            ],
+          },
+        ],
+      };
+    }
+
+    return {
+      header: {
+        title: "웹 북마크",
+        badge: `${filtered.length}개`,
+      },
+      sections: [
+        {
+          id: "bm-board-actions",
+          items: [
+            {
+              id: "add-bm",
+              label: "새 북마크 카드 추가",
+              icon: <Plus size={14} className="text-primary" />,
+              variant: "primary",
+              onClick: () => setShowAddModal(true),
+            },
+          ],
+        },
+      ],
+    };
+  };
+  const bookmarkContextMenuView = getBookmarkContextMenuView();
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -243,10 +337,14 @@ export function BookmarksView() {
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+        <div
+          onContextMenu={(e) => openContextMenu(e, { kind: "board" })}
+          className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3"
+        >
           {filtered.map((b) => (
             <div
               key={b.id}
+              onContextMenu={(e) => openContextMenu(e, { kind: "card", bookmark: b })}
               className="p-4 rounded-lg bg-surface-container-lowest border border-outline-variant hover:border-primary/50 hover:shadow-xs transition-all flex flex-col justify-between gap-3 group"
             >
               <div className="flex items-start justify-between gap-2">
@@ -355,6 +453,15 @@ export function BookmarksView() {
           </div>
         </div>
       )}
+
+      <ContextMenu
+        isOpen={Boolean(bookmarkMenuState)}
+        x={bookmarkMenuState?.x ?? 0}
+        y={bookmarkMenuState?.y ?? 0}
+        onClose={closeContextMenu}
+        header={bookmarkContextMenuView.header}
+        sections={bookmarkContextMenuView.sections}
+      />
     </div>
   );
 }

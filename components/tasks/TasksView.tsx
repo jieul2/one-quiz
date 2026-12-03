@@ -1,47 +1,37 @@
 "use client";
 
 import React, { useState, useEffect, useCallback, useMemo } from "react";
-import { useSession, signIn } from "next-auth/react";
+import { useSession } from "next-auth/react";
 import {
   CheckSquare,
-  Square,
   Search,
   Plus,
   Trash2,
   X,
   LayoutGrid,
   Rows,
-  Clock,
   Edit3,
   ChevronDown,
   ChevronRight,
   FolderPlus,
+  Copy,
+  CheckCircle2,
+  Circle,
 } from "lucide-react";
 import { toast } from "@/lib/toast";
 import { alertModal } from "@/lib/alert";
 import { SaveStatusIndicator, SaveStatus } from "@/components/common/SaveStatusIndicator";
+import { ContextMenu, type ContextMenuHeader, type ContextMenuSection } from "@/components/common/ContextMenu";
+import { useContextMenu } from "@/lib/hooks/useContextMenu";
+import { TaskItem, CategoryItem, DEFAULT_CATEGORIES } from "./types";
+import { TaskCard, GhostTaskCard } from "./TaskCard";
+import { TaskModal } from "./TaskModal";
 
-export interface TaskItem {
-  id: string;
-  categoryId: string; // 소속 카테고리 ID
-  title: string;
-  memo?: string;
-  dueDate: string | null; // null이면 "기한 없음"
-  completed: boolean;
-  completedAt?: string | null;
-  createdAt: string;
-}
+export type { TaskItem, CategoryItem };
 
-export interface CategoryItem {
-  id: string;
-  name: string;
-}
-
-// 기본 카테고리 (사용자 이미지의 '오늘', '분류')
-const DEFAULT_CATEGORIES: CategoryItem[] = [
-  { id: "cat-today", name: "오늘" },
-  { id: "cat-backlog", name: "분류" },
-];
+type TaskContextTarget =
+  | { kind: "task"; task: TaskItem }
+  | { kind: "column"; category: CategoryItem };
 
 const INITIAL_TASKS: TaskItem[] = [];
 
@@ -484,6 +474,140 @@ export function TasksView() {
     return tasks.find((t) => t.id === draggingTaskId) || null;
   }, [tasks, draggingTaskId]);
 
+  const {
+    menuState: taskMenuState,
+    openContextMenu,
+    closeContextMenu,
+  } = useContextMenu<TaskContextTarget>();
+
+  const getTaskContextMenuView = (): {
+    header?: ContextMenuHeader;
+    sections: ContextMenuSection[];
+  } => {
+    if (!taskMenuState) return { sections: [] };
+    const target = taskMenuState.data;
+
+    if (target.kind === "task") {
+      const task = target.task;
+      const currentCat = categories.find((c) => c.id === task.categoryId);
+      return {
+        header: {
+          title: task.title,
+          subtitle: task.memo || undefined,
+          badge: task.completed ? "완료됨" : "진행중",
+          metaChips: [
+            { label: "카테고리", value: currentCat?.name || "일반" },
+            { label: "마감", value: task.dueDate || "기한 없음" },
+          ],
+        },
+        sections: [
+          {
+            id: "task-category-pills",
+            items: [
+              {
+                type: "pills",
+                id: "move-category",
+                label: "카테고리 이동",
+                activeId: task.categoryId,
+                options: categories.map((c) => ({
+                  id: c.id,
+                  label: c.name,
+                  onSelect: () => {
+                    if (task.categoryId === c.id && !task.completed) return;
+                    const updated = tasks.map((t) =>
+                      t.id === task.id
+                        ? { ...t, categoryId: c.id, completed: false, completedAt: null }
+                        : t,
+                    );
+                    persistTasks(updated);
+                    toast.success(`'${c.name}'(으)로 이동했습니다.`);
+                  },
+                })),
+              },
+            ],
+          },
+          {
+            id: "task-actions",
+            items: [
+              {
+                id: "toggle-task-done",
+                label: task.completed ? "미완료로 복원" : "완료 처리하기",
+                icon: task.completed ? (
+                  <Circle size={14} className="text-on-surface-variant" />
+                ) : (
+                  <CheckCircle2 size={14} className="text-emerald-500" />
+                ),
+                onClick: () => handleToggleTask(task.id),
+              },
+              {
+                id: "edit-task",
+                label: "할일 수정",
+                icon: <Edit3 size={14} className="text-primary" />,
+                variant: "primary",
+                onClick: () => handleOpenEditModal(task),
+              },
+              {
+                id: "duplicate-task",
+                label: "할일 카드 복제",
+                icon: <Copy size={14} />,
+                onClick: () => {
+                  const cloned: TaskItem = {
+                    ...task,
+                    id: `task-${Date.now()}`,
+                    title: `${task.title} (복사본)`,
+                    completed: false,
+                    completedAt: null,
+                    createdAt: new Date().toISOString().slice(0, 10),
+                  };
+                  persistTasks([...tasks, cloned]);
+                  toast.success("할일 카드를 복제했습니다.");
+                },
+              },
+              {
+                id: "delete-task",
+                label: "할일 삭제",
+                icon: <Trash2 size={14} />,
+                variant: "danger",
+                onClick: () => handleDeleteTask(task.id),
+              },
+            ],
+          },
+        ],
+      };
+    }
+
+    const col = target.category;
+    const colCount = tasks.filter((t) => t.categoryId === col.id && !t.completed).length;
+    return {
+      header: {
+        title: col.name,
+        badge: `${colCount}건 진행중`,
+        subtitle: "우클릭으로 카드를 빠르게 생성할 수 있습니다",
+      },
+      sections: [
+        {
+          id: "col-actions",
+          items: [
+            {
+              id: "create-task-in-col",
+              label: `'${col.name}'에 새 할일 카드 생성`,
+              icon: <Plus size={14} className="text-primary" />,
+              variant: "primary",
+              onClick: () => handleOpenCreateModal(col.id),
+            },
+            {
+              id: "toggle-done-board",
+              label: showDoneColumn ? "완료 보관함 보드 숨기기" : "완료 보관함 보드 보기",
+              icon: <CheckSquare size={14} />,
+              onClick: () => setShowDoneColumn((prev) => !prev),
+            },
+          ],
+        },
+      ],
+    };
+  };
+  const taskContextMenuView = getTaskContextMenuView();
+
   return (
     <div className="w-full space-y-4 text-on-surface">
       {/* 1. 상단 컨트롤 바 */}
@@ -622,11 +746,12 @@ export function TasksView() {
                 onDragOver={(e) => handleColumnDragOver(e, cat.id, catTasks.length)}
                 onDragLeave={handleDragEnd}
                 onDrop={(e) => handleDrop(e, cat.id)}
+                onContextMenu={(e) => openContextMenu(e, { kind: "column", category: cat })}
                 className={`rounded-lg p-3.5 flex flex-col justify-between min-h-[560px] bg-surface-container-lowest border transition-colors ${
                   catIdx === 0
                     ? "border-dashed border-outline-variant"
                     : "border-solid border-outline-variant"
-                } ${isColumnOver ? "border-primary bg-primary/[0.02]" : ""}`}
+                } ${isColumnOver ? "border-on-surface-variant/45 bg-surface-container-low/50" : ""}`}
               >
                 <div className="space-y-3">
                   {/* 컬럼 헤더: 카테고리 이름 + 0/20 배지 */}
@@ -681,6 +806,9 @@ export function TasksView() {
                               onDeleteTask={handleDeleteTask}
                               onEditTask={handleOpenEditModal}
                               onDragStart={handleDragStart}
+                              onContextMenu={(e, item) =>
+                                openContextMenu(e, { kind: "task", task: item })
+                              }
                               isDragging={draggingTaskId === task.id}
                             />
                           </div>
@@ -720,7 +848,7 @@ export function TasksView() {
               onDragLeave={handleDragEnd}
               onDrop={(e) => handleDrop(e, "done")}
               className={`rounded-lg p-3.5 flex flex-col justify-between min-h-[560px] bg-surface-container-lowest border border-dashed border-outline-variant transition-colors ${
-                dragOverColumnId === "done" ? "border-primary bg-primary/[0.02]" : ""
+                dragOverColumnId === "done" ? "border-on-surface-variant/45 bg-surface-container-low/50" : ""
               }`}
             >
               <div className="space-y-3">
@@ -774,6 +902,9 @@ export function TasksView() {
                             onDeleteTask={handleDeleteTask}
                             onEditTask={handleOpenEditModal}
                             onDragStart={handleDragStart}
+                            onContextMenu={(e, item) =>
+                              openContextMenu(e, { kind: "task", task: item })
+                            }
                             isDragging={draggingTaskId === task.id}
                           />
                         </div>
@@ -852,6 +983,9 @@ export function TasksView() {
                           onDeleteTask={handleDeleteTask}
                           onEditTask={handleOpenEditModal}
                           onDragStart={handleDragStart}
+                          onContextMenu={(e, item) =>
+                            openContextMenu(e, { kind: "task", task: item })
+                          }
                           isDragging={draggingTaskId === task.id}
                         />
                       ))
@@ -946,203 +1080,34 @@ export function TasksView() {
         </div>
       )}
 
-      {/* 4. 할일 생성 / 수정 모달 */}
-      {isTaskModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-surface-container-lowest border border-outline-variant rounded-lg p-5 w-full max-w-sm shadow-xl space-y-4 text-on-surface">
-            <div className="flex justify-between items-center border-b border-outline-variant pb-2.5">
-              <h2 className="text-base font-semibold text-on-surface">
-                {editingTaskId ? "할일 수정" : "새 할일 추가"}
-              </h2>
-              <button
-                onClick={() => setIsTaskModalOpen(false)}
-                className="p-1 rounded text-on-surface-variant hover:text-on-surface"
-              >
-                <X size={16} />
-              </button>
-            </div>
+      {/* 4. 할일 생성 / 수정 모달 (TaskModal) */}
+      <TaskModal
+        isOpen={isTaskModalOpen}
+        isEditing={Boolean(editingTaskId)}
+        categories={categories}
+        title={modalTitle}
+        setTitle={setModalTitle}
+        categoryId={modalCategoryId}
+        setCategoryId={setModalCategoryId}
+        hasDueDate={modalHasDueDate}
+        setHasDueDate={setModalHasDueDate}
+        dueDate={modalDueDate}
+        setDueDate={setModalDueDate}
+        memo={modalMemo}
+        setMemo={setModalMemo}
+        onClose={() => setIsTaskModalOpen(false)}
+        onSubmit={handleSaveTaskSubmit}
+      />
 
-            <form onSubmit={handleSaveTaskSubmit} className="space-y-3.5 text-sm">
-              <div>
-                <label className="block font-medium text-on-surface mb-1">내용</label>
-                <input
-                  type="text"
-                  value={modalTitle}
-                  onChange={(e) => setModalTitle(e.target.value)}
-                  placeholder="예: 기출문제 20문제 풀이"
-                  className="w-full p-2.5 bg-surface-container-low border border-outline-variant rounded-md text-on-surface focus:outline-none focus:border-primary font-normal text-sm"
-                  required
-                  autoFocus
-                />
-              </div>
-
-              <div>
-                <label className="block font-medium text-on-surface mb-1">카테고리</label>
-                <select
-                  value={modalCategoryId}
-                  onChange={(e) => setModalCategoryId(e.target.value)}
-                  className="w-full p-2.5 bg-surface-container-low border border-outline-variant rounded-md text-on-surface font-normal text-sm"
-                >
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="font-medium text-on-surface">마감 기한</label>
-                  <label className="flex items-center gap-1 cursor-pointer text-xs text-on-surface-variant font-light">
-                    <input
-                      type="checkbox"
-                      checked={!modalHasDueDate}
-                      onChange={(e) => setModalHasDueDate(!e.target.checked)}
-                      className="accent-primary w-3.5 h-3.5"
-                    />
-                    <span>기한 없음</span>
-                  </label>
-                </div>
-                {modalHasDueDate && (
-                  <input
-                    type="date"
-                    value={modalDueDate}
-                    onChange={(e) => setModalDueDate(e.target.value)}
-                    className="w-full p-2.5 bg-surface-container-low border border-outline-variant rounded-md text-on-surface text-sm font-mono"
-                  />
-                )}
-              </div>
-
-              <div>
-                <label className="block font-medium text-on-surface mb-1">메모 (선택)</label>
-                <textarea
-                  value={modalMemo}
-                  onChange={(e) => setModalMemo(e.target.value)}
-                  placeholder="참고 링크나 세부 메모를 적어보세요"
-                  rows={2}
-                  className="w-full p-2.5 bg-surface-container-low border border-outline-variant rounded-md text-on-surface resize-none font-light text-sm"
-                />
-              </div>
-
-              <div className="flex gap-2 pt-2 border-t border-outline-variant">
-                <button
-                  type="button"
-                  onClick={() => setIsTaskModalOpen(false)}
-                  className="flex-1 py-2 bg-surface-container-low hover:bg-surface-container text-on-surface font-medium rounded-md text-sm cursor-pointer"
-                >
-                  취소
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 py-2 bg-primary text-on-primary font-semibold rounded-md text-sm cursor-pointer hover:opacity-90 transition-opacity"
-                >
-                  {editingTaskId ? "수정 완료" : "추가"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ================= 🌟 반투명 고스트 카드 (드래그 중 드롭 예정 위치 표시) =================
-function GhostTaskCard({ task }: { task: TaskItem }) {
-  return (
-    <div className="bg-primary/5 border-2 border-dashed border-primary p-3 rounded-md opacity-50 space-y-1 select-none pointer-events-none animate-pulse">
-      <div className="flex items-center gap-2">
-        <Square size={16} className="text-primary/60 shrink-0" />
-        <p className="text-sm font-semibold text-primary truncate">{task.title}</p>
-      </div>
-      <p className="text-xs text-primary/70 font-light pl-6">
-        여기로 이동 예정
-      </p>
-    </div>
-  );
-}
-
-// ================= 일반 태스크 카드 컴포넌트 =================
-interface TaskCardProps {
-  task: TaskItem;
-  categoryName: string;
-  onToggleTask: (taskId: string) => void;
-  onDeleteTask: (taskId: string) => void;
-  onEditTask: (task: TaskItem) => void;
-  onDragStart: (e: React.DragEvent, taskId: string) => void;
-  isDragging?: boolean;
-}
-
-function TaskCard({
-  task,
-  onToggleTask,
-  onDeleteTask,
-  onEditTask,
-  onDragStart,
-  isDragging,
-}: TaskCardProps) {
-  return (
-    <div
-      draggable
-      onDragStart={(e) => onDragStart(e, task.id)}
-      className={`group relative bg-surface-container-low hover:bg-surface-container border border-outline-variant p-3.5 rounded-lg transition-all cursor-grab active:cursor-grabbing select-none ${
-        task.completed ? "opacity-60" : ""
-      } ${isDragging ? "opacity-25 scale-95" : "opacity-100"}`}
-    >
-      <div className="flex items-start gap-3">
-        <button
-          type="button"
-          onClick={() => onToggleTask(task.id)}
-          className="mt-0.5 text-primary hover:opacity-80 transition-colors cursor-pointer shrink-0"
-        >
-          {task.completed ? (
-            <CheckSquare size={17} className="text-primary" />
-          ) : (
-            <Square size={17} className="text-on-surface-variant hover:text-on-surface" />
-          )}
-        </button>
-
-        <div className="flex-1 min-w-0 space-y-1">
-          <p
-            className={`text-sm font-semibold text-on-surface break-words leading-tight ${
-              task.completed ? "line-through text-on-surface-variant font-light" : ""
-            }`}
-          >
-            {task.title}
-          </p>
-
-          {task.memo && (
-            <p className="text-xs text-on-surface-variant font-light line-clamp-2">
-              {task.memo}
-            </p>
-          )}
-
-          <div className="flex items-center gap-2 pt-0.5 text-xs text-on-surface-variant font-light">
-            <span className="flex items-center gap-1 font-mono">
-              <Clock size={11} />
-              <span>{task.dueDate ? task.dueDate : "기한 없음"}</span>
-            </span>
-          </div>
-        </div>
-
-        <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 shrink-0">
-          <button
-            onClick={() => onEditTask(task)}
-            className="p-1 text-on-surface-variant hover:text-on-surface rounded cursor-pointer"
-            title="수정"
-          >
-            <Edit3 size={14} />
-          </button>
-          <button
-            onClick={() => onDeleteTask(task.id)}
-            className="p-1 text-on-surface-variant hover:text-destructive rounded cursor-pointer"
-            title="삭제"
-          >
-            <Trash2 size={14} />
-          </button>
-        </div>
-      </div>
+      {/* 5. 할일 카드 & 카테고리 우클릭 메뉴 */}
+      <ContextMenu
+        isOpen={Boolean(taskMenuState)}
+        x={taskMenuState?.x ?? 0}
+        y={taskMenuState?.y ?? 0}
+        onClose={closeContextMenu}
+        header={taskContextMenuView.header}
+        sections={taskContextMenuView.sections}
+      />
     </div>
   );
 }

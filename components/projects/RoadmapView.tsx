@@ -25,14 +25,24 @@ import {
   CheckCircle2,
   Search,
   Share2,
+  Edit3,
+  Copy,
 } from "lucide-react";
 import { ProjectRoadmap, RoadmapItem, RoadmapComment, BacklogItem } from "@/lib/roadmapTypes";
 import { toast } from "@/lib/toast";
+import { alertModal } from "@/lib/alert";
 import { SaveStatusIndicator, SaveStatus } from "@/components/common/SaveStatusIndicator";
 import { CollaborationShareModal } from "@/components/collaboration/CollaborationShareModal";
+import { ContextMenu, type ContextMenuHeader, type ContextMenuSection } from "@/components/common/ContextMenu";
+import { useContextMenu } from "@/lib/hooks/useContextMenu";
 import { useTheme } from "next-themes";
 import { THEME_LIST } from "@/lib/themes/themeList";
 import { ScrollArea } from "@/components/ui/ScrollArea";
+
+type RoadmapContextTarget =
+  | { kind: "project"; project: BacklogItem }
+  | { kind: "item"; item: RoadmapItem }
+  | { kind: "board" };
 
 function generateId(prefix: string) {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -859,10 +869,15 @@ export function RoadmapView() {
     setIsItemModalOpen(false);
   };
 
-  const handleDeleteItem = (itemId: string) => {
-    if (confirm("해당 로드맵 항목을 삭제하시겠습니까?")) {
+  const handleDeleteItem = async (itemId: string) => {
+    const ok = await alertModal.confirm(
+      "해당 로드맵 항목을 삭제하시겠습니까?",
+      "마일스톤 삭제",
+    );
+    if (ok) {
       const updatedItems = roadmap.items.filter((it) => it.id !== itemId);
       persistRoadmap({ ...roadmap, items: updatedItems });
+      toast.success("마일스톤 항목을 삭제했습니다.");
     }
   };
 
@@ -974,6 +989,177 @@ export function RoadmapView() {
 
   // 현재 활성화된 댓글 아이템
   const activeCommentItem = roadmap.items.find((it) => it.id === activeCommentItemId);
+
+  const {
+    menuState: roadmapMenuState,
+    openContextMenu,
+    closeContextMenu,
+  } = useContextMenu<RoadmapContextTarget>();
+
+  const getRoadmapContextMenuView = (): {
+    header?: ContextMenuHeader;
+    sections: ContextMenuSection[];
+  } => {
+    if (!roadmapMenuState) return { sections: [] };
+    const target = roadmapMenuState.data;
+
+    if (target.kind === "project") {
+      const proj = target.project;
+      return {
+        header: {
+          title: proj.title,
+          subtitle: proj.description || undefined,
+          badge: proj.status === "promoted" ? "로드맵 진행" : "확정",
+          metaChips: [
+            {
+              label: "기간",
+              value: `${proj.startDate || "2026-10-15"} ~ ${proj.endDate || "2026-11-04"}`,
+            },
+          ],
+        },
+        sections: [
+          {
+            id: "proj-actions",
+            items: [
+              {
+                id: "open-proj-milestones",
+                label: "마일스톤 로드맵 열기",
+                icon: <FolderGit2 size={14} className="text-primary" />,
+                variant: "primary",
+                onClick: () => router.push(`/projects?id=${encodeURIComponent(proj.id)}`),
+              },
+              ...(proj.status !== "completed"
+                ? [
+                    {
+                      id: "complete-proj",
+                      label: "프로젝트 완료 처리",
+                      icon: <CheckCheck size={14} className="text-emerald-500" />,
+                      onClick: () => handleCompleteProject(proj),
+                    },
+                  ]
+                : []),
+            ],
+          },
+        ],
+      };
+    }
+
+    if (target.kind === "item") {
+      const item = target.item;
+      const barColors = [
+        { id: "#0284c7", label: "스카이 블루", color: "#0284c7" },
+        { id: "#059669", label: "에메랄드", color: "#059669" },
+        { id: "#7c3aed", label: "바이올렛", color: "#7c3aed" },
+        { id: "#d97706", label: "앰버", color: "#d97706" },
+        { id: "#e11d48", label: "로즈", color: "#e11d48" },
+      ];
+      return {
+        header: {
+          title: item.title,
+          dotColor: item.color || "#0ea5e9",
+          badge: `댓글 ${item.comments?.length || 0}`,
+          metaChips: [
+            { label: "기간", value: `${item.startDate} ~ ${item.endDate}` },
+            ...(item.assignee ? [{ label: "담당", value: item.assignee }] : []),
+          ],
+        },
+        sections: [
+          {
+            id: "roadmap-bar-color",
+            items: [
+              {
+                type: "swatches",
+                id: "bar-color",
+                label: "간트 바 색상 변경",
+                activeId: item.color || "#0284c7",
+                options: barColors.map((c) => ({
+                  id: c.id,
+                  label: c.label,
+                  color: c.color,
+                  onSelect: () => {
+                    const updatedItems = roadmap.items.map((it) =>
+                      it.id === item.id ? { ...it, color: c.color } : it,
+                    );
+                    persistRoadmap({ ...roadmap, items: updatedItems });
+                    toast.success(`간트 바 색상을 '${c.label}'(으)로 변경했습니다.`);
+                  },
+                })),
+              },
+            ],
+          },
+          {
+            id: "roadmap-item-actions",
+            items: [
+              {
+                id: "open-item-comments",
+                label: "댓글 · 상세 확인",
+                icon: <MessageSquare size={14} className="text-sky-500" />,
+                onClick: () => setActiveCommentItemId(item.id),
+              },
+              {
+                id: "edit-roadmap-item",
+                label: "마일스톤 수정",
+                icon: <Edit3 size={14} className="text-primary" />,
+                variant: "primary",
+                onClick: () => handleOpenEditItem(item),
+              },
+              {
+                id: "duplicate-roadmap-item",
+                label: "마일스톤 복제",
+                icon: <Copy size={14} />,
+                onClick: () => {
+                  const cloned: RoadmapItem = {
+                    ...item,
+                    id: generateId("item"),
+                    title: `${item.title} (복사본)`,
+                    comments: [],
+                  };
+                  persistRoadmap({ ...roadmap, items: [...roadmap.items, cloned] });
+                  toast.success("마일스톤 항목을 복제했습니다.");
+                },
+              },
+              {
+                id: "delete-roadmap-item",
+                label: "마일스톤 삭제",
+                icon: <Trash2 size={14} />,
+                variant: "danger",
+                onClick: () => handleDeleteItem(item.id),
+              },
+            ],
+          },
+        ],
+      };
+    }
+
+    return {
+      header: {
+        title: roadmap.name,
+        badge: `${roadmap.items.length}개 항목`,
+        subtitle: `${roadmap.startDate} ~ ${roadmap.endDate}`,
+      },
+      sections: [
+        {
+          id: "roadmap-board-actions",
+          items: [
+            {
+              id: "add-milestone-card",
+              label: "새 마일스톤 카드 추가",
+              icon: <Plus size={14} className="text-primary" />,
+              variant: "primary",
+              onClick: () => handleOpenCreateItem(),
+            },
+            {
+              id: "edit-roadmap-period",
+              label: "프로젝트 기간 수정",
+              icon: <CalendarIcon size={14} />,
+              onClick: () => setIsDateModalOpen(true),
+            },
+          ],
+        },
+      ],
+    };
+  };
+  const roadmapContextMenuView = getRoadmapContextMenuView();
 
   // 🌟 1. 프로젝트 첫 진입 시 세로 목록 화면 (사용자 요구사항: 세로로 프로젝트 제목이 나와있고 카드 클릭 시 로드맵 마일스톤 노출)
   if (!isMilestonesViewOpen) {
@@ -1119,6 +1305,9 @@ export function RoadmapView() {
                     onClick={() => {
                       router.push(`/projects?id=${encodeURIComponent(proj.id)}`);
                     }}
+                    onContextMenu={(e) =>
+                      openContextMenu(e, { kind: "project", project: proj })
+                    }
                     className={`bg-surface-container-lowest hover:bg-surface-container-low border rounded-xl p-4 sm:p-5 cursor-pointer transition-all shadow-xs group flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
                       isSelected ? "border-primary ring-1 ring-primary/20" : "border-outline-variant hover:border-primary/50"
                     }`}
@@ -1272,6 +1461,15 @@ export function RoadmapView() {
             </div>
           )
         )}
+
+        <ContextMenu
+          isOpen={Boolean(roadmapMenuState)}
+          x={roadmapMenuState?.x ?? 0}
+          y={roadmapMenuState?.y ?? 0}
+          onClose={closeContextMenu}
+          header={roadmapContextMenuView.header}
+          sections={roadmapContextMenuView.sections}
+        />
       </div>
     );
   }
@@ -1573,7 +1771,10 @@ export function RoadmapView() {
             </div>
 
             {/* 2-2. 바디: 항목 목록 및 타임라인 간트 바들 */}
-            <div className="divide-y divide-outline-variant/50 relative">
+            <div
+              onContextMenu={(e) => openContextMenu(e, { kind: "board" })}
+              className="divide-y divide-outline-variant/50 relative"
+            >
               {/* 오늘 날짜 세로 레드 라인 인디케이터 (현재 시점 표시) */}
               {timelineDays.some((d) => d.isToday) && (
                 <div
@@ -1638,6 +1839,7 @@ export function RoadmapView() {
                 return (
                   <div
                     key={item.id}
+                    onContextMenu={(e) => openContextMenu(e, { kind: "item", item })}
                     className="flex items-center hover:bg-surface-container-low/50 transition-colors group relative h-11"
                   >
                     {/* 좌측 항목명 및 댓글 개수 뱃지 */}
@@ -2157,6 +2359,16 @@ export function RoadmapView() {
           </div>
         </div>
       )}
+
+      {/* 로드맵 우클릭 컨텍스트 메뉴 */}
+      <ContextMenu
+        isOpen={Boolean(roadmapMenuState)}
+        x={roadmapMenuState?.x ?? 0}
+        y={roadmapMenuState?.y ?? 0}
+        onClose={closeContextMenu}
+        header={roadmapContextMenuView.header}
+        sections={roadmapContextMenuView.sections}
+      />
     </div>
   );
 }

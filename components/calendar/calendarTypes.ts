@@ -21,6 +21,16 @@ export interface CalendarCategory {
   textColor?: string;
 }
 
+export type CalendarViewMode = "month" | "week" | "day" | "list";
+
+export interface DayCellData {
+  date: Date;
+  dateKey: string;
+  isCurrentMonth: boolean;
+  dayNumber: number;
+  dayOfWeek: number; // 0: 월, 6: 일
+}
+
 // 사진 2 스타일의 은은하고 세련된 웜 앰버/코퍼/파스텔 카테고리 팔레트
 export const DEFAULT_CATEGORIES: CalendarCategory[] = [
   { id: "work", label: "업무/학습", color: "#d97706" }, // 웜 앰버/코퍼 (사진2 스타일)

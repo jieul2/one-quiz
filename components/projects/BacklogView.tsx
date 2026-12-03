@@ -9,31 +9,33 @@ import {
   Search,
   Calendar,
   ArrowRight,
-  CheckCircle2,
   Trash2,
-  Edit2,
   X,
   FolderGit2,
   Archive,
-  ChevronDown,
-  ChevronUp,
-  CheckCheck,
   RotateCcw,
   Share2,
   Users,
   Mail,
+  CheckCheck,
+  CheckCircle2,
 } from "lucide-react";
 import { BacklogItem, ProjectRoadmap, RoadmapItem } from "@/lib/roadmapTypes";
 import { toast } from "@/lib/toast";
+import { alertModal } from "@/lib/alert";
 import { SaveStatusIndicator, SaveStatus } from "@/components/common/SaveStatusIndicator";
 import { ScrollArea } from "@/components/ui/ScrollArea";
 import { CollaborationShareModal } from "@/components/collaboration/CollaborationShareModal";
+import { useContextMenu } from "@/lib/hooks/useContextMenu";
+import { BacklogCard, GhostBacklogCard } from "./BacklogCard";
+import { BacklogFormModal } from "./BacklogFormModal";
+import {
+  BacklogContextMenu,
+  type BacklogColumnDef,
+  type BacklogContextTarget,
+} from "./BacklogContextMenu";
 
-const COLUMNS: {
-  id: BacklogItem["status"];
-  label: string;
-  subLabel: string;
-}[] = [
+const COLUMNS: BacklogColumnDef[] = [
   { id: "idea", label: "아이디어", subLabel: "새로운 제안 및 아이디어" },
   { id: "review", label: "검토 중", subLabel: "타당성 및 기술 스펙 검토" },
   { id: "approved", label: "진행 확정", subLabel: "프로젝트 로드맵 등록 대기" },
@@ -399,7 +401,11 @@ export function BacklogView() {
 
   // 백로그 삭제
   const handleDeleteBacklog = async (id: string) => {
-    if (confirm("정말 이 백로그 항목을 삭제하시겠습니까?")) {
+    const ok = await alertModal.confirm(
+      "정말 이 백로그 항목을 삭제하시겠습니까?",
+      "백로그 삭제",
+    );
+    if (ok) {
       const updated = backlogs.filter((b) => b.id !== id);
       persistBacklogs(updated, true);
       try {
@@ -480,7 +486,7 @@ export function BacklogView() {
   };
 
   // "프로젝트로 전환" 실행 (로드맵 타임라인에 등록 + 상태 promoted 변경)
-  const handleConfirmPromote = (e: React.FormEvent) => {
+  const handleConfirmPromote = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!promotingItem) return;
 
@@ -593,11 +599,11 @@ export function BacklogView() {
     setPromotingItem(null);
 
     // 사용자에게 성공 안내 및 로드맵 이동 여부 확인
-    if (
-      confirm(
-        `🎉 '${promotingItem.title}' 항목이 프로젝트로 성공적으로 전환되었습니다!\n\n지금 바로 프로젝트 로드맵 타임라인을 확인하시겠습니까?`
-      )
-    ) {
+    const shouldMove = await alertModal.confirm(
+      `'${promotingItem.title}' 항목이 프로젝트로 성공적으로 전환되었습니다!\n\n지금 바로 프로젝트 로드맵 타임라인을 확인하시겠습니까?`,
+      "프로젝트 전환 완료",
+    );
+    if (shouldMove) {
       router.push(`/projects?id=${promotingItem.id}`);
     }
   };
@@ -682,23 +688,11 @@ export function BacklogView() {
     }
   };
 
-  // 우선순위 뱃지 헬퍼 (4단계: 긴급, 높음, 보통, 없음)
-  const getPriorityBadge = (p: BacklogItem["priority"]) => {
-    switch (p) {
-      case "urgent":
-        return { text: "긴급", className: "bg-red-500/15 text-red-500 border-red-500/30" };
-      case "high":
-        return { text: "높음", className: "bg-amber-500/15 text-amber-500 border-amber-500/30" };
-      case "medium":
-        return { text: "보통", className: "bg-blue-500/15 text-blue-500 border-blue-500/30" };
-      case "low":
-      default:
-        return {
-          text: "없음",
-          className: "bg-surface-container-high text-on-surface-variant border-outline-variant",
-        };
-    }
-  };
+  const {
+    menuState: backlogMenuState,
+    openContextMenu,
+    closeContextMenu,
+  } = useContextMenu<BacklogContextTarget>();
 
   return (
     <div className="w-full space-y-6 text-on-surface">
@@ -889,8 +883,11 @@ export function BacklogView() {
               onDragOver={(e) => handleColDragOver(e, col.id, colItems.length)}
               onDragLeave={handleDragEnd}
               onDrop={(e) => handleDrop(e, col.id)}
-              className={`flex flex-col bg-surface-container-lowest border rounded-lg p-3 transition-all min-h-[560px] ${
-                isOver ? "border-primary bg-primary/[0.02]" : "border-outline-variant"
+              onContextMenu={(e) =>
+                openContextMenu(e, { kind: "column", col, count: colItems.length })
+              }
+              className={`flex flex-col bg-surface-container-lowest border rounded-lg p-3 transition-colors min-h-[560px] ${
+                isOver ? "border-on-surface-variant/45 bg-surface-container-low/50" : "border-outline-variant"
               }`}
             >
               {/* 컬럼 헤더 */}
@@ -933,7 +930,6 @@ export function BacklogView() {
                   </div>
                 ) : (
                   colItems.map((item, idx) => {
-                    const badge = getPriorityBadge(item.priority);
                     const isGhostHere =
                       isOver && dragOverTargetIndex === idx && draggingItemId !== item.id;
                     const isExpanded = expandedCardIds.has(item.id);
@@ -945,184 +941,27 @@ export function BacklogView() {
                           <GhostBacklogCard item={draggingItem} />
                         )}
 
-                        <div
-                          draggable
-                          onDragStart={(e) => handleDragStart(e, item.id)}
-                          onDragOver={(e) => handleCardDragOver(e, col.id, idx)}
-                          className={`bg-surface-container-low hover:bg-surface-container border border-outline-variant rounded-md p-3 space-y-2 transition-all group cursor-grab active:cursor-grabbing ${
-                            draggingItemId === item.id ? "opacity-30 border-dashed" : "opacity-100"
-                          }`}
-                        >
-                          {/* 카드 상단 배지 & 더보기 */}
-                          <div className="flex items-center justify-between gap-1.5">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span
-                                className={`px-2 py-0.5 rounded text-xs font-medium border ${badge.className}`}
-                              >
-                                {badge.text}
-                              </span>
-                              {item.status === "promoted" && (
-                                <span className="px-2 py-0.5 rounded text-xs font-medium bg-surface-container text-secondary border border-outline-variant flex items-center gap-1">
-                                  <CheckCircle2 size={12} />
-                                  <span>로드맵 반영됨</span>
-                                </span>
-                              )}
-                              {item.isCardShared ? (
-                                <span
-                                  className="px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30"
-                                  title={`공유자: ${item.authorEmail || ""}`}
-                                >
-                                  공유받음
-                                </span>
-                              ) : (item.sharedWithEmails?.length || 0) > 0 ? (
-                                <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-primary/10 text-primary border border-primary/25">
-                                  공유 {item.sharedWithEmails?.length}명
-                                </span>
-                              ) : null}
-                            </div>
-
-                            <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shrink-0">
-                              {!item.isCardShared && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setSharingCardId(item.id);
-                                    setCardShareEmailInput("");
-                                  }}
-                                  className="p-1 text-on-surface-variant hover:text-primary rounded cursor-pointer"
-                                  title="이 카드만 이메일로 즉시 공유"
-                                >
-                                  <Share2 size={12} />
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => handleOpenEditModal(item)}
-                                className="p-1 text-on-surface-variant hover:text-on-surface rounded cursor-pointer"
-                                title="수정"
-                              >
-                                <Edit2 size={12} />
-                              </button>
-                              {!item.isCardShared && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteBacklog(item.id)}
-                                  className="p-1 text-on-surface-variant hover:text-destructive rounded cursor-pointer"
-                                  title="삭제"
-                                >
-                                  <Trash2 size={12} />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* 카드 제목 */}
-                          <h4 className="font-bold text-sm sm:text-base text-on-surface leading-snug">
-                            {item.title}
-                          </h4>
-
-                          {/* 카드 설명 (더보기/접기 지원으로 긴 카드 스크롤 문제 완화) */}
-                          {item.description && (
-                            <div className="space-y-1">
-                              <p
-                                className={`text-xs sm:text-sm text-on-surface-variant font-light leading-relaxed transition-all ${
-                                  isExpanded ? "" : "line-clamp-2"
-                                }`}
-                              >
-                                {item.description}
-                              </p>
-                              {item.description.length > 55 && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    toggleCardExpand(item.id);
-                                  }}
-                                  className="text-xs text-primary hover:underline font-semibold flex items-center gap-0.5 cursor-pointer"
-                                >
-                                  {isExpanded ? (
-                                    <>
-                                      <span>접기</span>
-                                      <ChevronUp size={11} />
-                                    </>
-                                  ) : (
-                                    <>
-                                      <span>더보기</span>
-                                      <ChevronDown size={11} />
-                                    </>
-                                  )}
-                                </button>
-                              )}
-                            </div>
-                          )}
-
-                          {/* 태그 목록 */}
-                          {Array.isArray(item.tags) && item.tags.length > 0 && (
-                            <div className="flex flex-wrap gap-1 pt-0.5">
-                              {item.tags.slice(0, 3).map((t) => (
-                                <span
-                                  key={t}
-                                  className="text-xs px-1.5 py-0.5 rounded bg-surface-container text-on-surface-variant font-light"
-                                >
-                                  #{t}
-                                </span>
-                              ))}
-                              {item.tags.length > 3 && (
-                                <span className="text-xs px-1.5 py-0.5 rounded bg-surface-container text-on-surface-variant font-mono">
-                                  +{item.tags.length - 3}
-                                </span>
-                              )}
-                            </div>
-                          )}
-
-                          {/* 카드 하단 메타 & 프로젝트 전환 버튼 */}
-                          <div className="pt-2 border-t border-outline-variant flex items-center justify-between text-xs">
-                            <span className="text-on-surface-variant font-mono text-xs font-light">
-                              {item.createdAt}
-                            </span>
-
-                            {/* 프로젝트 전환 또는 완료/로드맵 액션 버튼 */}
-                            {item.status !== "promoted" ? (
-                              <button
-                                onClick={() => handleOpenPromoteModal(item)}
-                                className="flex items-center gap-1 px-2.5 py-1 rounded bg-surface-container hover:bg-surface-container-high text-primary font-medium text-xs transition-colors cursor-pointer"
-                                title="프로젝트 로드맵으로 등록합니다"
-                              >
-                                <Calendar size={12} />
-                                <span>프로젝트로 전환</span>
-                              </button>
-                            ) : (
-                              <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleCompleteBacklog(item);
-                                  }}
-                                  className="flex items-center gap-1 px-2 py-0.5 rounded bg-primary/10 hover:bg-primary/20 text-primary font-semibold text-xs transition-colors cursor-pointer"
-                                  title="프로젝트를 완료 처리하고 '끝난 보관함'으로 이동합니다"
-                                >
-                                  <CheckCheck size={12} />
-                                  <span>종료</span>
-                                </button>
-                                <Link
-                                  href={`/projects?id=${item.id}`}
-                                  onClick={() => {
-                                    if (typeof window !== "undefined") {
-                                      localStorage.setItem("onequiz_selected_project_id", item.id);
-                                    }
-                                  }}
-                                  className="flex items-center gap-0.5 text-on-surface-variant hover:text-primary font-medium text-xs transition-colors"
-                                  title="프로젝트 로드맵 화면으로 이동"
-                                >
-                                  <span>로드맵</span>
-                                  <ArrowRight size={11} />
-                                </Link>
-                              </div>
-                            )}
-                          </div>
-                        </div>
+                        <BacklogCard
+                          item={item}
+                          colId={col.id}
+                          index={idx}
+                          isDragging={draggingItemId === item.id}
+                          isExpanded={isExpanded}
+                          onDragStart={handleDragStart}
+                          onDragOver={handleCardDragOver}
+                          onToggleExpand={toggleCardExpand}
+                          onShareClick={(id) => {
+                            setSharingCardId(id);
+                            setCardShareEmailInput("");
+                          }}
+                          onEditClick={handleOpenEditModal}
+                          onDeleteClick={handleDeleteBacklog}
+                          onPromoteClick={handleOpenPromoteModal}
+                          onCompleteClick={handleCompleteBacklog}
+                          onContextMenu={(e, targetItem) =>
+                            openContextMenu(e, { kind: "card", item: targetItem })
+                          }
+                        />
                       </React.Fragment>
                     );
                   })
@@ -1152,119 +991,24 @@ export function BacklogView() {
       </div>
 
       {/* 4. 백로그 생성 / 수정 모달 */}
-      {isCreateModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface-container-lowest border border-outline-variant rounded-lg p-5 sm:p-6 w-full max-w-md space-y-4 text-on-surface">
-            <div className="flex justify-between items-center border-b border-outline-variant pb-3">
-              <h3 className="font-semibold text-base text-on-surface">
-                {editingItem ? "백로그 항목 수정" : "새 백로그 등록"}
-              </h3>
-              <button
-                onClick={() => setIsCreateModalOpen(false)}
-                className="p-1 rounded text-on-surface-variant hover:text-on-surface"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveBacklogSubmit} className="space-y-3.5 text-sm">
-              <div>
-                <label className="block font-medium text-on-surface mb-1 text-sm">
-                  제목 <span className="text-destructive">*</span>
-                </label>
-                <input
-                  type="text"
-                  value={formTitle}
-                  onChange={(e) => setFormTitle(e.target.value)}
-                  placeholder="예: 기출문제 오답노트 PDF 내보내기"
-                  className="w-full p-2.5 bg-surface-container-low border border-outline-variant rounded-md text-on-surface focus:outline-none focus:border-primary font-light text-sm"
-                  required
-                  autoFocus
-                />
-              </div>
-
-              <div>
-                <label className="block font-medium text-on-surface mb-1 text-sm">상세 설명</label>
-                <textarea
-                  value={formDescription}
-                  onChange={(e) => setFormDescription(e.target.value)}
-                  placeholder="아이디어에 대한 세부 요구사항이나 배경을 작성합니다."
-                  rows={3}
-                  className="w-full p-2.5 bg-surface-container-low border border-outline-variant rounded-md text-on-surface focus:outline-none focus:border-primary font-light text-sm resize-none"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-on-surface mb-1 text-sm">상태</label>
-                  <select
-                    value={formStatus}
-                    onChange={(e) => setFormStatus(e.target.value as BacklogItem["status"])}
-                    className="w-full p-2 bg-surface-container-low border border-outline-variant rounded-md font-medium text-sm text-on-surface"
-                  >
-                    <option value="idea">아이디어</option>
-                    <option value="review">검토 중</option>
-                    <option value="approved">진행 확정</option>
-                    <option value="promoted">프로젝트 전환 완료</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block font-medium text-on-surface mb-1 text-sm">우선순위</label>
-                  <select
-                    value={formPriority}
-                    onChange={(e) => setFormPriority(e.target.value as BacklogItem["priority"])}
-                    className="w-full p-2 bg-surface-container-low border border-outline-variant rounded-md font-medium text-sm text-on-surface"
-                  >
-                    <option value="urgent">긴급 (Urgent)</option>
-                    <option value="high">높음 (High)</option>
-                    <option value="medium">보통 (Medium)</option>
-                    <option value="low">없음 (None)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-medium text-on-surface mb-1 text-sm">태그 (쉼표 구분)</label>
-                <input
-                  type="text"
-                  value={formTagsStr}
-                  onChange={(e) => setFormTagsStr(e.target.value)}
-                  placeholder="UIUX, 기출, 모듈화"
-                  className="w-full p-2 bg-surface-container-low border border-outline-variant rounded-md font-light text-sm text-on-surface"
-                />
-              </div>
-
-              <div>
-                <label className="block font-medium text-on-surface mb-1 text-sm">담당자</label>
-                <input
-                  type="text"
-                  value={formAssignee}
-                  onChange={(e) => setFormAssignee(e.target.value)}
-                  placeholder="예: 홍길동, 개발자 A"
-                  className="w-full p-2 bg-surface-container-low border border-outline-variant rounded-md font-light text-sm text-on-surface"
-                />
-              </div>
-
-              <div className="flex gap-2 pt-3 border-t border-outline-variant">
-                <button
-                  type="button"
-                  onClick={() => setIsCreateModalOpen(false)}
-                  className="flex-1 py-2 bg-surface-container-low hover:bg-surface-container rounded-md font-medium text-sm cursor-pointer transition-colors"
-                >
-                  취소
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 py-2 bg-primary text-on-primary font-semibold rounded-md text-sm cursor-pointer hover:opacity-90 transition-opacity"
-                >
-                  {editingItem ? "수정 완료" : "등록"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <BacklogFormModal
+        isOpen={isCreateModalOpen}
+        isEditing={Boolean(editingItem)}
+        title={formTitle}
+        setTitle={setFormTitle}
+        description={formDescription}
+        setDescription={setFormDescription}
+        status={formStatus}
+        setStatus={setFormStatus}
+        priority={formPriority}
+        setPriority={setFormPriority}
+        tagsStr={formTagsStr}
+        setTagsStr={setFormTagsStr}
+        assignee={formAssignee}
+        setAssignee={setFormAssignee}
+        onClose={() => setIsCreateModalOpen(false)}
+        onSubmit={handleSaveBacklogSubmit}
+      />
 
       {/* 5. "프로젝트 로드맵으로 전환" 모달 */}
       {promotingItem && (
@@ -1630,38 +1374,49 @@ export function BacklogView() {
           </div>
         );
       })()}
-    </div>
-  );
-}
 
-// 🌟 드롭 예정 위치를 시각적으로 나타내는 고스트 백로그 카드
-function GhostBacklogCard({ item }: { item: BacklogItem }) {
-  const badge =
-    item.priority === "urgent"
-      ? { text: "긴급", className: "bg-red-500/15 text-red-500 border-red-500/30" }
-      : item.priority === "high"
-      ? { text: "높음", className: "bg-amber-500/15 text-amber-500 border-amber-500/30" }
-      : item.priority === "medium"
-      ? { text: "보통", className: "bg-blue-500/15 text-blue-500 border-blue-500/30" }
-      : {
-          text: "없음",
-          className: "bg-surface-container-high text-on-surface-variant border-outline-variant",
-        };
-
-  return (
-    <div className="border-2 border-dashed border-primary bg-primary/[0.04] rounded-md p-3 space-y-1.5 opacity-70 pointer-events-none transition-all">
-      <div className="flex items-center justify-between">
-        <span className={`px-2 py-0.5 rounded text-xs font-medium border ${badge.className}`}>
-          {badge.text}
-        </span>
-        <span className="text-xs font-mono text-primary font-medium">이동 예정 위치</span>
-      </div>
-      <h4 className="font-semibold text-sm text-on-surface line-clamp-1">{item.title}</h4>
-      {item.description && (
-        <p className="text-xs text-on-surface-variant font-light line-clamp-1">
-          {item.description}
-        </p>
-      )}
+      {/* 백로그 카드 & 컬럼 우클릭 컨텍스트 메뉴 */}
+      <BacklogContextMenu
+        menuState={backlogMenuState}
+        columns={COLUMNS}
+        onClose={closeContextMenu}
+        onChangeStatus={(cardId, status, label) => {
+          const updated = backlogs.map((b) =>
+            b.id === cardId ? { ...b, status } : b,
+          );
+          persistBacklogs(updated);
+          toast.success(`상태를 '${label}'(으)로 변경했습니다.`);
+        }}
+        onChangePriority={(cardId, priority, label) => {
+          const updated = backlogs.map((b) =>
+            b.id === cardId ? { ...b, priority } : b,
+          );
+          persistBacklogs(updated);
+          toast.success(`우선순위를 '${label}'(으)로 변경했습니다.`);
+        }}
+        onEdit={(item) => handleOpenEditModal(item)}
+        onShare={(item) => {
+          setSharingCardId(item.id);
+          setCardShareEmailInput("");
+        }}
+        onPromote={(item) => handleOpenPromoteModal(item)}
+        onOpenRoadmap={(cardId) => router.push(`/projects?id=${cardId}`)}
+        onDuplicate={(item) => {
+          const cloned: BacklogItem = {
+            ...item,
+            id: generateId("backlog"),
+            title: `${item.title} (복사본)`,
+            status: item.status === "promoted" ? "approved" : item.status,
+            sharedWithEmails: [],
+            isCardShared: false,
+            createdAt: new Date().toISOString().slice(0, 10),
+          };
+          persistBacklogs([cloned, ...backlogs], true);
+          toast.success("백로그 카드를 복제했습니다.");
+        }}
+        onDelete={(cardId) => handleDeleteBacklog(cardId)}
+        onCreateInColumn={(colId) => handleOpenCreateModal(colId)}
+      />
     </div>
   );
 }

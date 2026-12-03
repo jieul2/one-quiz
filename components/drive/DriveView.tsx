@@ -9,9 +9,13 @@ import {
   Plus,
   ChevronDown,
   Trash2,
+  Copy,
 } from "lucide-react";
 import { SaveStatusIndicator, SaveStatus } from "@/components/common/SaveStatusIndicator";
+import { ContextMenu } from "@/components/common/ContextMenu";
+import { useContextMenu } from "@/lib/hooks/useContextMenu";
 import { toast } from "@/lib/toast";
+import { alertModal } from "@/lib/alert";
 
 interface DriveDoc {
   id: string;
@@ -20,6 +24,10 @@ interface DriveDoc {
   updatedAt: string;
   size: string;
 }
+
+type DriveContextTarget =
+  | { kind: "doc"; doc: DriveDoc }
+  | { kind: "board" };
 
 const DEFAULT_DOCS: DriveDoc[] = [];
 
@@ -144,11 +152,18 @@ export function DriveView() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm("이 문서를 삭제하시겠습니까?")) return;
+    const ok = await alertModal.confirm("이 문서를 삭제하시겠습니까?", "문서 삭제");
+    if (!ok) return;
     const updated = docs.filter((d) => d.id !== id);
     await persistDocs(updated);
     toast.info("문서가 삭제되었습니다.");
   };
+
+  const {
+    menuState: driveMenuState,
+    openContextMenu,
+    closeContextMenu,
+  } = useContextMenu<DriveContextTarget>();
 
   const getTypeIcon = (type: string) => {
     switch (type) {
@@ -220,7 +235,10 @@ export function DriveView() {
       </div>
 
       {/* Docs List */}
-      <div className="flex flex-col gap-2">
+      <div
+        onContextMenu={(e) => openContextMenu(e, { kind: "board" })}
+        className="flex flex-col gap-2"
+      >
         {docs.length === 0 ? (
           <div className="flex flex-col items-center justify-center p-12 text-center rounded-lg border border-dashed border-outline-variant bg-surface-container-lowest/50">
             <div className="w-12 h-12 rounded-full bg-surface-container flex items-center justify-center text-on-surface-variant mb-3">
@@ -242,6 +260,7 @@ export function DriveView() {
           docs.map((doc) => (
             <div
               key={doc.id}
+              onContextMenu={(e) => openContextMenu(e, { kind: "doc", doc })}
               className="p-3.5 rounded-lg bg-surface-container-lowest border border-outline-variant hover:border-primary/50 hover:shadow-xs transition-all flex items-center justify-between gap-3 group"
             >
               <div className="flex items-center gap-3 min-w-0">
@@ -273,6 +292,101 @@ export function DriveView() {
           ))
         )}
       </div>
+
+      {driveMenuState && driveMenuState.data.kind === "doc" && (
+        <ContextMenu
+          isOpen
+          x={driveMenuState.x}
+          y={driveMenuState.y}
+          onClose={closeContextMenu}
+          header={{
+            title: driveMenuState.data.doc.name,
+            badge:
+              driveMenuState.data.doc.type === "sheet"
+                ? "스프레드시트"
+                : driveMenuState.data.doc.type === "draw"
+                ? "캔버스"
+                : "텍스트 문서",
+            metaChips: [
+              { label: "수정일", value: driveMenuState.data.doc.updatedAt },
+              { label: "크기", value: driveMenuState.data.doc.size },
+            ],
+          }}
+          sections={[
+            {
+              id: "doc-actions",
+              items: [
+                {
+                  id: "duplicate-doc",
+                  label: "문서 복제",
+                  icon: <Copy size={14} className="text-primary" />,
+                  onClick: async () => {
+                    if (driveMenuState.data.kind !== "doc") return;
+                    const d = driveMenuState.data.doc;
+                    const cloned: DriveDoc = {
+                      ...d,
+                      id: Date.now().toString(),
+                      name: `${d.name} (복사본)`,
+                      updatedAt: new Date().toISOString().slice(0, 10),
+                    };
+                    await persistDocs([cloned, ...docs]);
+                    toast.success("문서를 복제했습니다.");
+                  },
+                },
+                {
+                  id: "delete-doc",
+                  label: "문서 삭제",
+                  icon: <Trash2 size={14} />,
+                  variant: "danger",
+                  onClick: () => {
+                    if (driveMenuState.data.kind !== "doc") return;
+                    handleDelete(driveMenuState.data.doc.id);
+                  },
+                },
+              ],
+            },
+          ]}
+        />
+      )}
+      {driveMenuState && driveMenuState.data.kind === "board" && (
+        <ContextMenu
+          isOpen
+          x={driveMenuState.x}
+          y={driveMenuState.y}
+          onClose={closeContextMenu}
+          header={{
+            title: "클라우드 드라이브",
+            badge: `${docs.length}개`,
+          }}
+          sections={[
+            {
+              id: "doc-create",
+              title: "새 문서 만들기",
+              items: [
+                {
+                  id: "new-text-doc",
+                  label: "새 텍스트 문서",
+                  icon: <FileText size={14} className="text-primary" />,
+                  variant: "primary",
+                  onClick: () => handleCreateDoc("text"),
+                },
+                {
+                  id: "new-sheet-doc",
+                  label: "새 스프레드시트",
+                  icon: <Table size={14} className="text-emerald-500" />,
+                  onClick: () => handleCreateDoc("sheet"),
+                },
+                {
+                  id: "new-draw-doc",
+                  label: "새 캔버스/그리기",
+                  icon: <PenTool size={14} className="text-rose-500" />,
+                  onClick: () => handleCreateDoc("draw"),
+                },
+              ],
+            },
+          ]}
+        />
+      )}
     </div>
   );
 }
